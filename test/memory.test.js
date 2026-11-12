@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -117,6 +117,22 @@ test('request IDs replay committed writes and reject conflicting reuse', (t) => 
   assert.equal(runOperation(db, 'list_memories', { directory: project, directory_scope: 'descendants', include_deleted: true }).items.length, 1);
 });
 
+test('UUID letter case does not split personal memory or retry receipts', (t) => {
+  const { db, project } = fixture(t);
+  const sessionId = 'abcdefab-cdef-4abc-8abc-abcdefabcdef';
+  const request = {
+    directory: project, session_id: sessionId.toUpperCase(), request_id: 'case-retry',
+    entries: [{ category: 'project', content: 'Private', visibility: 'personal' }],
+  };
+  const created = runOperation(db, 'add_memories', request);
+  const retry = runOperation(db, 'add_memories', { ...request, session_id: sessionId });
+  assert.deepEqual(retry, created);
+  const records = runOperation(db, 'list_memories', { directory: project, session_id: sessionId });
+  assert.deepEqual(records.items.map((item) => item.record_id), [created.items[0].record_id]);
+  assert.equal(records.items[0].owner_session_id, sessionId);
+  assert.deepEqual(runOperation(db, 'list_memories', { directory: project, session_id: B }).items, []);
+});
+
 test('a failed receipt insert rolls back the record, revision, and chunks', (t) => {
   const { db, project } = fixture(t);
   db.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON write_receipts BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
@@ -126,6 +142,196 @@ test('a failed receipt insert rolls back the record, revision, and chunks', (t) 
   for (const table of ['memory_records', 'memory_revisions', 'memory_chunks', 'write_receipts']) {
     assert.equal(db.prepare(`SELECT count(*) AS count FROM ${table}`).get().count, 0);
   }
+});
+
+test('a failed body chunk rolls back the entire batch and its retry receipt', (t) => {
+  const { db, project } = fixture(t);
+  db.exec("CREATE TRIGGER reject_second_chunk BEFORE INSERT ON memory_chunks WHEN NEW.chunk_index = 1 BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
+  const request = {
+    directory: project, session_id: A, request_id: 'batch-chunks',
+    entries: [{ category: 'project', content: 'First' }, { category: 'project', content: 'x'.repeat(20000) }],
+  };
+  assert.throws(() => runOperation(db, 'add_memories', request), isError('DATABASE_ERROR'));
+  for (const table of ['memory_records', 'memory_revisions', 'memory_chunks', 'write_receipts']) {
+    assert.equal(db.prepare(`SELECT count(*) AS count FROM ${table}`).get().count, 0);
+  }
+  db.exec('DROP TRIGGER reject_second_chunk');
+  const created = runOperation(db, 'add_memories', request);
+  assert.equal(created.items.length, 2);
+  assert.equal(runOperation(db, 'read_memory', { directory: project, record_id: created.items[1].record_id, max_chars: 32768 }).content, 'x'.repeat(20000));
+});
+
+test('a failed replacement chunk leaves a personal record and its prior history private', (t) => {
+  const { db, project } = fixture(t);
+  const original = 'private'.repeat(3000);
+  const [record] = add(db, project, A, [{ category: 'project', content: original, visibility: 'personal' }]);
+  db.exec("CREATE TRIGGER reject_update_chunk BEFORE INSERT ON memory_chunks WHEN NEW.revision = 2 AND NEW.chunk_index = 1 BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
+  const request = {
+    directory: project, session_id: A, record_id: record.record_id, expected_revision: 1, request_id: 'publish-chunks',
+    changes: { content: 'public'.repeat(4000), global: true },
+  };
+  assert.throws(() => runOperation(db, 'update_memory', request), isError('DATABASE_ERROR'));
+  const current = runOperation(db, 'read_memory', { directory: project, session_id: A, record_id: record.record_id, max_chars: 32768 });
+  assert.equal(current.content, original);
+  assert.equal(current.revision, 1);
+  assert.equal(current.visibility, 'personal');
+  assert.throws(() => runOperation(db, 'read_memory', { directory: project, session_id: B, record_id: record.record_id }), isError('NOT_FOUND_OR_INACCESSIBLE'));
+  assert.deepEqual(runOperation(db, 'list_revisions', { directory: project, session_id: A, record_id: record.record_id }).items.map((item) => item.revision), [1]);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM memory_chunks WHERE record_id = ? AND revision = 2').get(record.record_id).count, 0);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM write_receipts').get().count, 0);
+  db.exec('DROP TRIGGER reject_update_chunk');
+  assert.equal(runOperation(db, 'update_memory', request).revision, 2);
+  assert.equal(runOperation(db, 'read_memory', { directory: project, session_id: B, record_id: record.record_id, max_chars: 32768 }).content, request.changes.content);
+});
+
+test('a failed chunk copy during deletion leaves the current record readable', (t) => {
+  const { db, project } = fixture(t);
+  const body = 'keep'.repeat(5000);
+  const [record] = add(db, project, A, [{ category: 'project', content: body }]);
+  db.exec("CREATE TRIGGER reject_delete_chunk BEFORE INSERT ON memory_chunks WHEN NEW.revision = 2 AND NEW.chunk_index = 1 BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
+  const request = { directory: project, session_id: A, record_id: record.record_id, expected_revision: 1, request_id: 'delete-chunks' };
+  assert.throws(() => runOperation(db, 'delete_memory', request), isError('DATABASE_ERROR'));
+  const current = runOperation(db, 'read_memory', { directory: project, record_id: record.record_id, max_chars: 32768 });
+  assert.equal(current.content, body);
+  assert.equal(current.revision, 1);
+  assert.equal(current.deleted, false);
+  assert.deepEqual(runOperation(db, 'list_revisions', { directory: project, record_id: record.record_id }).items.map((item) => item.revision), [1]);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM memory_chunks WHERE record_id = ? AND revision = 2').get(record.record_id).count, 0);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM write_receipts').get().count, 0);
+  db.exec('DROP TRIGGER reject_delete_chunk');
+  assert.equal(runOperation(db, 'delete_memory', request).revision, 2);
+  assert.equal(runOperation(db, 'read_memory', { directory: project, record_id: record.record_id, include_deleted: true, max_chars: 32768 }).content, body);
+});
+
+test('invalid batched entries leave no records or retry receipt', (t) => {
+  const { db, project } = fixture(t);
+  const invalidEntries = [
+    { category: 'project', content: '' },
+    { category: 'project', content: '   ' },
+    { category: 'project', content: 'data', visibility: 'personal', global: true },
+    { category: 'x'.repeat(129), content: 'data' },
+    { category: 'project', title: 'x'.repeat(513), content: 'data' },
+    { category: 'project', tags: Array.from({ length: 51 }, (_, index) => `tag-${index}`), content: 'data' },
+    { category: 'project', tags: ['x'.repeat(129)], content: 'data' },
+    { category: 'project', tags: [null], content: 'data' },
+  ];
+  for (const invalidEntry of invalidEntries) {
+    assert.throws(() => runOperation(db, 'add_memories', {
+      directory: project, session_id: A, request_id: 'validation',
+      entries: [{ category: 'project', content: 'valid first entry' }, invalidEntry],
+    }), isError('INVALID_ARGUMENT'));
+  }
+  for (const table of ['memory_records', 'memory_revisions', 'memory_chunks', 'write_receipts']) {
+    assert.equal(db.prepare(`SELECT count(*) AS count FROM ${table}`).get().count, 0);
+  }
+  const valid = runOperation(db, 'add_memories', {
+    directory: project, session_id: A, request_id: 'validation', entries: [{ category: 'project', content: 'valid' }],
+  });
+  assert.equal(valid.items.length, 1);
+});
+
+test('batch creation accepts 100 records and rejects 101 without altering the first batch', (t) => {
+  const { db, project } = fixture(t);
+  const entries = Array.from({ length: 100 }, (_, index) => ({ category: 'prime_directives', content: `Directive ${index}` }));
+  const created = runOperation(db, 'add_memories', { directory: project, session_id: A, request_id: 'maximum-batch', entries });
+  assert.equal(created.items.length, 100);
+  assert.equal(new Set(created.items.map((item) => item.record_id)).size, 100);
+  assert.throws(() => runOperation(db, 'add_memories', {
+    directory: project, session_id: A, request_id: 'too-large-batch', entries: [...entries, entries[0]],
+  }), isError('INVALID_ARGUMENT'));
+  for (const table of ['memory_records', 'memory_revisions', 'memory_chunks']) {
+    assert.equal(db.prepare(`SELECT count(*) AS count FROM ${table}`).get().count, 100);
+  }
+  assert.equal(db.prepare('SELECT count(*) AS count FROM write_receipts').get().count, 1);
+  const ids = [];
+  let cursor;
+  for (let pageNumber = 0; pageNumber < 10; pageNumber++) {
+    const page = runOperation(db, 'list_memories', { directory: project, limit: 100, cursor });
+    ids.push(...page.items.map((item) => item.record_id));
+    cursor = page.next_cursor ?? undefined;
+    if (cursor === undefined) break;
+  }
+  assert.equal(cursor, undefined);
+  assert.equal(ids.length, 100);
+  assert.deepEqual(new Set(ids), new Set(created.items.map((item) => item.record_id)));
+});
+
+test('a busy writer leaves no partial edit or receipt and the same request can be retried', (t) => {
+  const { db, database, project } = fixture(t);
+  const [record] = add(db, project, A, [{ category: 'project', content: 'Before' }]);
+  const peer = openDatabase(database);
+  db.exec('PRAGMA busy_timeout = 0');
+  const request = {
+    directory: project, session_id: A, record_id: record.record_id, expected_revision: 1, request_id: 'busy-update',
+    changes: { content: 'After' },
+  };
+  try {
+    peer.db.exec('BEGIN IMMEDIATE');
+    assert.throws(() => runOperation(db, 'update_memory', request), isError('DATABASE_BUSY'));
+    assert.equal(runOperation(db, 'read_memory', { directory: project, record_id: record.record_id }).content, 'Before');
+  } finally {
+    peer.db.exec('ROLLBACK');
+    peer.db.close();
+  }
+  assert.deepEqual(runOperation(db, 'list_revisions', { directory: project, record_id: record.record_id }).items.map((item) => item.revision), [1]);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM write_receipts').get().count, 0);
+  assert.equal(runOperation(db, 'update_memory', request).revision, 2);
+  assert.equal(runOperation(db, 'read_memory', { directory: project, record_id: record.record_id }).content, 'After');
+});
+
+test('a writer killed inside an update leaves private memory intact and retryable', async (t) => {
+  const { db, database, project } = fixture(t);
+  const [record] = add(db, project, A, [{ category: 'project', content: 'Private before interruption', visibility: 'personal' }]);
+  const request = {
+    directory: project, session_id: A, record_id: record.record_id, expected_revision: 1, request_id: 'killed-update',
+    changes: { content: 'published '.repeat(2000), global: true },
+  };
+  const script = `
+    const { writeSync } = await import('node:fs');
+    const { openDatabase, runOperation } = await import(process.argv[1]);
+    const connection = openDatabase(process.argv[2]);
+    connection.db.function('pause_after_chunk', () => {
+      writeSync(1, 'chunk-in-transaction\\n');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+      return 0;
+    });
+    connection.db.exec("CREATE TEMP TRIGGER pause_write AFTER INSERT ON main.memory_chunks WHEN NEW.revision = 2 AND NEW.chunk_index = 0 BEGIN SELECT pause_after_chunk(); END");
+    runOperation(connection.db, 'update_memory', JSON.parse(process.argv[3]));
+  `;
+  const writer = spawn(process.execPath, [
+    '--input-type=module', '-e', script, new URL('../src/memory.js', import.meta.url).href, database, JSON.stringify(request),
+  ], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NODE_NO_WARNINGS: '1' } });
+  let stderr = '';
+  writer.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+  const exited = new Promise((resolve, reject) => {
+    writer.once('error', reject);
+    writer.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  const reachedChunk = new Promise((resolve, reject) => {
+    writer.stdout.once('data', (chunk) => resolve(chunk.toString()));
+    writer.once('error', reject);
+    writer.once('close', () => resolve(null));
+  });
+  const watchdog = setTimeout(() => writer.kill('SIGKILL'), 10000);
+  try {
+    assert.equal(await reachedChunk, 'chunk-in-transaction\n', stderr);
+    assert.equal(writer.kill('SIGKILL'), true);
+    assert.equal((await exited).signal, 'SIGKILL');
+  } finally {
+    clearTimeout(watchdog);
+    if (writer.exitCode === null && writer.signalCode === null) writer.kill('SIGKILL');
+    await exited;
+  }
+  const current = runOperation(db, 'read_memory', { directory: project, session_id: A, record_id: record.record_id });
+  assert.equal(current.content, 'Private before interruption');
+  assert.equal(current.revision, 1);
+  assert.equal(current.visibility, 'personal');
+  assert.throws(() => runOperation(db, 'read_memory', { directory: project, session_id: B, record_id: record.record_id }), isError('NOT_FOUND_OR_INACCESSIBLE'));
+  assert.deepEqual(runOperation(db, 'list_revisions', { directory: project, session_id: A, record_id: record.record_id }).items.map((item) => item.revision), [1]);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM memory_chunks WHERE record_id = ? AND revision = 2').get(record.record_id).count, 0);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM write_receipts').get().count, 0);
+  assert.equal(runOperation(db, 'update_memory', request).revision, 2);
+  assert.equal(runOperation(db, 'read_memory', { directory: project, session_id: B, record_id: record.record_id, max_chars: 32768 }).content, request.changes.content);
 });
 
 test('ancestor inheritance, descendant tags, globals, and pagination exclude unrelated private records', (t) => {
@@ -210,6 +416,94 @@ test('a child can read permitted parent records but cannot write them', (t) => {
   const own = runOperation(db, 'list_memories', { directory: project, session_id: B, personal_owner: 'own' });
   assert.deepEqual(own.items.map((item) => item.record_id), [child.record_id]);
   assert.throws(() => runOperation(db, 'register_session', { session_id: B, parent_session_id: C }), isError('SESSION_CONFLICT'));
+});
+
+test('paged descendant tag searches include only the caller and direct parent personal records', (t) => {
+  const { db, project, child, nested, sibling } = fixture(t);
+  const entry = (content, visibility = 'personal') => ({ category: 'project', content, title: content, tags: ['Case Fold'], visibility });
+  const [parent] = add(db, project, A, [entry('parent private')]);
+  const [own] = add(db, nested, B, [entry('child private')]);
+  const [unrelated] = add(db, child, C, [entry('unrelated private')]);
+  const [shared] = add(db, child, A, [entry('shared', 'shared')]);
+  add(db, sibling, A, [entry('outside sibling', 'shared')]);
+  runOperation(db, 'register_session', { session_id: B, parent_session_id: A });
+  const collect = (sessionId, includeDeleted = false) => {
+    const records = [];
+    let cursor;
+    for (let count = 0; count < 10; count++) {
+      const page = runOperation(db, 'list_memories', {
+        directory: project, session_id: sessionId, tag: 'cASE fOLD', limit: 1, include_deleted: includeDeleted, cursor,
+      });
+      records.push(...page.items);
+      cursor = page.next_cursor ?? undefined;
+      if (cursor === undefined) break;
+    }
+    assert.equal(cursor, undefined);
+    return records;
+  };
+  const ids = (items) => new Set(items.map((item) => item.record_id));
+  assert.deepEqual(ids(collect(B)), new Set([parent.record_id, own.record_id, shared.record_id]));
+  assert.deepEqual(ids(collect(A)), new Set([parent.record_id, shared.record_id]));
+  assert.deepEqual(ids(collect(C)), new Set([unrelated.record_id, shared.record_id]));
+  assert.deepEqual(ids(collect(undefined)), new Set([shared.record_id]));
+  runOperation(db, 'delete_memory', { directory: project, session_id: A, record_id: parent.record_id, expected_revision: 1 });
+  assert.deepEqual(ids(collect(B)), new Set([own.record_id, shared.record_id]));
+  assert.deepEqual(ids(collect(B, true)), new Set([parent.record_id, own.record_id, shared.record_id]));
+  assert.deepEqual(ids(collect(C, true)), new Set([unrelated.record_id, shared.record_id]));
+});
+
+test('unauthorized sessions cannot edit, publish, or delete another session personal memory', (t) => {
+  const { db, project } = fixture(t);
+  const [record] = add(db, project, A, [{ category: 'project', content: 'Private original', visibility: 'personal' }]);
+  runOperation(db, 'register_session', { session_id: B, parent_session_id: A });
+  for (const sessionId of [B, C]) {
+    for (const changes of [{ content: 'Changed' }, { global: true }]) {
+      assert.throws(() => runOperation(db, 'update_memory', {
+        directory: project, session_id: sessionId, record_id: record.record_id, expected_revision: 1,
+        request_id: `edit-${sessionId}-${Object.keys(changes)[0]}`, changes,
+      }), isError('NOT_FOUND_OR_INACCESSIBLE'));
+    }
+    assert.throws(() => runOperation(db, 'delete_memory', {
+      directory: project, session_id: sessionId, record_id: record.record_id, expected_revision: 1, request_id: `delete-${sessionId}`,
+    }), isError('NOT_FOUND_OR_INACCESSIBLE'));
+  }
+  const original = runOperation(db, 'read_memory', { directory: project, session_id: A, record_id: record.record_id });
+  assert.equal(original.content, 'Private original');
+  assert.equal(original.revision, 1);
+  assert.equal(original.visibility, 'personal');
+  assert.equal(db.prepare('SELECT count(*) AS count FROM write_receipts').get().count, 0);
+  assert.deepEqual(runOperation(db, 'list_revisions', { directory: project, session_id: A, record_id: record.record_id }).items.map((item) => item.revision), [1]);
+});
+
+test('a read cursor rechecks historical privacy after publication and deletion', (t) => {
+  const { db, project } = fixture(t);
+  const [record] = add(db, project, A, [{ category: 'project', content: 'private original', visibility: 'personal' }]);
+  runOperation(db, 'register_session', { session_id: B, parent_session_id: A });
+  const first = runOperation(db, 'read_memory', { directory: project, session_id: B, record_id: record.record_id, max_chars: 7 });
+  assert.equal(first.content, 'private');
+  assert.ok(first.next_cursor);
+  runOperation(db, 'update_memory', {
+    directory: project, session_id: A, record_id: record.record_id, expected_revision: 1, changes: { global: true },
+  });
+  assert.equal(runOperation(db, 'read_memory', { directory: project, session_id: C, record_id: record.record_id }).revision, 2);
+  assert.throws(() => runOperation(db, 'read_memory', {
+    directory: project, session_id: C, record_id: record.record_id, max_chars: 20, cursor: first.next_cursor,
+  }), isError('NOT_FOUND_OR_INACCESSIBLE'));
+  const continued = runOperation(db, 'read_memory', {
+    directory: project, session_id: B, record_id: record.record_id, max_chars: 20, cursor: first.next_cursor,
+  });
+  assert.equal(first.content + continued.content, 'private original');
+  assert.equal(continued.revision, 1);
+  runOperation(db, 'delete_memory', { directory: project, session_id: C, record_id: record.record_id, expected_revision: 2 });
+  assert.throws(() => runOperation(db, 'read_memory', {
+    directory: project, session_id: B, record_id: record.record_id, cursor: first.next_cursor,
+  }), isError('NOT_FOUND_OR_INACCESSIBLE'));
+  assert.equal(runOperation(db, 'read_memory', {
+    directory: project, session_id: B, record_id: record.record_id, cursor: first.next_cursor, include_deleted: true,
+  }).content, ' original');
+  assert.throws(() => runOperation(db, 'read_memory', {
+    directory: project, session_id: C, record_id: record.record_id, cursor: first.next_cursor, include_deleted: true,
+  }), isError('NOT_FOUND_OR_INACCESSIBLE'));
 });
 
 test('read cursors pin revisions, stale edits fail, and deleted history remains readable', (t) => {
@@ -304,6 +598,34 @@ test('memory bodies preserve embedded nulls and unpaired surrogate code units', 
   assert.equal(runOperation(db, 'read_memory', { directory: project, record_id: record.record_id, revision: 1 }).content, original);
   assert.throws(() => add(db, project, A, [{ category: 'invalid\u0000category', content: 'data' }]), isError('INVALID_ARGUMENT'));
   assert.throws(() => add(db, project, A, [{ category: 'project', title: 'bad\ud800', content: 'data' }]), isError('INVALID_ARGUMENT'));
+});
+
+test('paged reads preserve Unicode at chunk boundaries across metadata-only revisions', (t) => {
+  const { db, project } = fixture(t);
+  const body = `${'a'.repeat(16383)}\u{1f642}${'b'.repeat(16382)}\u{1f680}\u0000\ud800tail\udc00`;
+  const [record] = add(db, project, A, [{ category: 'project', content: body }]);
+  runOperation(db, 'update_memory', {
+    directory: project, session_id: A, record_id: record.record_id, expected_revision: 1, changes: { title: 'Metadata only' },
+  });
+  for (const revision of [1, 2]) {
+    let cursor;
+    let restored = '';
+    const cursors = new Set();
+    for (let pageNumber = 0; pageNumber < 20; pageNumber++) {
+      const page = runOperation(db, 'read_memory', {
+        directory: project, record_id: record.record_id, revision, max_chars: 4093, cursor,
+      });
+      assert.equal(page.revision, revision);
+      assert.ok(page.content.length > 0);
+      restored += page.content;
+      cursor = page.next_cursor ?? undefined;
+      if (cursor === undefined) break;
+      assert.equal(cursors.has(cursor), false);
+      cursors.add(cursor);
+    }
+    assert.equal(cursor, undefined);
+    assert.equal(restored, body);
+  }
 });
 
 test('promoting a personal record to global keeps its earlier revision private', (t) => {

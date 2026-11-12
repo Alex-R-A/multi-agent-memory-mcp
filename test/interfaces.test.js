@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -13,6 +13,7 @@ const server = path.join(repository, 'src', 'server.js');
 const environment = { ...process.env, NODE_NO_WARNINGS: '1' };
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
+const C = '33333333-3333-4333-8333-333333333333';
 
 function cliSync(operation, database, args) {
   const command = [cli, operation, '--db', database];
@@ -40,9 +41,10 @@ function cliAsync(operation, database, args) {
   });
 }
 
-function mcpClient(t, database) {
-  const child = spawn(process.execPath, [server, '--db', database], {
-    cwd: repository, env: environment, stdio: ['pipe', 'pipe', 'pipe'],
+function mcpClient(t, database, env = environment) {
+  const args = database === undefined ? [server] : [server, '--db', database];
+  const child = spawn(process.execPath, args, {
+    cwd: repository, env, stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stderr = '';
   let nextId = 1;
@@ -196,6 +198,54 @@ test('MCP and CLI share persistent records and reject competing stale writes', a
   assert.equal(JSON.parse(finalRead.stdout).revision, 3);
 });
 
+test('MCP and CLI honor the configured database and an explicit CLI override', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'memory-mcp-database-config-'));
+  const configured = path.join(root, 'configured.sqlite3');
+  const override = path.join(root, 'override.sqlite3');
+  const missing = path.join(root, 'missing.sqlite3');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const database of [configured, override]) {
+    const initialized = cliSync('init', database);
+    assert.equal(initialized.status, 0, initialized.stderr);
+  }
+  const env = { ...environment, MEMORY_MCP_DATABASE: configured };
+  const create = (content, database) => spawnSync(process.execPath, [
+    cli, 'add_memories', ...(database ? ['--db', database] : []), '--args', '-',
+  ], {
+    cwd: repository, encoding: 'utf8', env,
+    input: JSON.stringify({ directory: root, session_id: A, entries: [{ category: 'project', content }] }),
+  });
+  const configuredWrite = create('Configured database');
+  const overrideWrite = create('Override database', override);
+  assert.equal(configuredWrite.status, 0, configuredWrite.stderr);
+  assert.equal(overrideWrite.status, 0, overrideWrite.stderr);
+  assert.equal(JSON.parse(configuredWrite.stdout).database_path, realpathSync.native(configured));
+  assert.equal(JSON.parse(overrideWrite.stdout).database_path, realpathSync.native(override));
+  const client = mcpClient(t, undefined, env);
+  const initializedMcp = await client.request('initialize', {
+    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'memory-test', version: '1.0.0' },
+  });
+  assert.ok(initializedMcp.instructions.includes(realpathSync.native(configured)));
+  client.notify('notifications/initialized');
+  const context = await client.request('tools/call', {
+    name: 'get_context', arguments: { directory: root },
+  });
+  assert.deepEqual(context.structuredContent.items.map((item) => item.content), ['Configured database']);
+  client.child.stdin.end();
+  const stopped = await client.finished;
+  assert.equal(stopped.code, 0, stopped.stderr);
+  const fallback = cliSync('get_context', configured, { directory: root });
+  assert.equal(fallback.status, 0, fallback.stderr);
+  assert.deepEqual(JSON.parse(fallback.stdout).items.map((item) => item.content), ['Configured database']);
+  const missingRead = spawnSync(process.execPath, [cli, 'get_context', '--args', '-'], {
+    cwd: repository, encoding: 'utf8', env: { ...environment, MEMORY_MCP_DATABASE: missing },
+    input: JSON.stringify({ directory: root }),
+  });
+  assert.equal(missingRead.status, 1);
+  assert.equal(JSON.parse(missingRead.stderr).error.code, 'DATABASE_NOT_FOUND');
+  assert.equal(existsSync(missing), false);
+});
+
 test('the current MCP protocol supports batched creation and reports invalid visibility', async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'memory-mcp-modern-'));
   const database = path.join(root, 'memory.sqlite3');
@@ -291,6 +341,106 @@ test('concurrent CLI retries with the same request ID create one record', async 
   const listed = cliSync('list_memories', database, { directory: root });
   assert.equal(listed.status, 0, listed.stderr);
   assert.equal(JSON.parse(listed.stdout).items.length, 1);
+});
+
+test('concurrent different writes using one request ID commit only one payload', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'memory-mcp-retry-conflict-'));
+  const database = path.join(root, 'memory.sqlite3');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const initialized = cliSync('init', database);
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const requests = ['First payload', 'Second payload'].map((content) => ({
+    directory: root, session_id: A, request_id: 'conflicting-retry', entries: [{ category: 'project', content }],
+  }));
+  const responses = await Promise.all(requests.map((request) => cliAsync('add_memories', database, request)));
+  assert.deepEqual(responses.map((response) => response.status).sort(), [0, 1]);
+  const winningIndex = responses.findIndex((response) => response.status === 0);
+  const losingIndex = 1 - winningIndex;
+  assert.equal(JSON.parse(responses[losingIndex].stderr).error.code, 'REQUEST_ID_CONFLICT');
+  const created = JSON.parse(responses[winningIndex].stdout).items[0];
+  const listed = cliSync('list_memories', database, { directory: root });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout).items.map((item) => item.record_id), [created.record_id]);
+  const read = cliSync('read_memory', database, { directory: root, record_id: created.record_id });
+  assert.equal(read.status, 0, read.stderr);
+  assert.equal(JSON.parse(read.stdout).content, requests[winningIndex].entries[0].content);
+  const retry = cliSync('add_memories', database, requests[winningIndex]);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(JSON.parse(retry.stdout).items[0].record_id, created.record_id);
+});
+
+test('the same request ID in different sessions creates separate private records', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'memory-mcp-retry-sessions-'));
+  const database = path.join(root, 'memory.sqlite3');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const initialized = cliSync('init', database);
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const requests = [A, B].map((sessionId) => ({
+    directory: root, session_id: sessionId, request_id: 'same-key',
+    entries: [{ category: 'project', content: `Private ${sessionId}`, visibility: 'personal' }],
+  }));
+  const responses = await Promise.all(requests.map((request) => cliAsync('add_memories', database, request)));
+  for (const response of responses) assert.equal(response.status, 0, response.stderr);
+  const ids = responses.map((response) => JSON.parse(response.stdout).items[0].record_id);
+  assert.notEqual(ids[0], ids[1]);
+  for (const [index, sessionId] of [A, B].entries()) {
+    const listed = cliSync('list_memories', database, { directory: root, session_id: sessionId });
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.deepEqual(JSON.parse(listed.stdout).items.map((item) => item.record_id), [ids[index]]);
+  }
+  const shared = cliSync('list_memories', database, { directory: root });
+  assert.equal(shared.status, 0, shared.stderr);
+  assert.deepEqual(JSON.parse(shared.stdout).items, []);
+});
+
+test('competing parent registrations persist only the winning parent across processes', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'memory-mcp-parent-race-'));
+  const database = path.join(root, 'memory.sqlite3');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const initialized = cliSync('init', database);
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const parents = [A, C];
+  const records = parents.map((sessionId) => {
+    const created = cliSync('add_memories', database, {
+      directory: root, session_id: sessionId,
+      entries: [{ category: 'project', content: `Parent ${sessionId}`, visibility: 'personal' }],
+    });
+    assert.equal(created.status, 0, created.stderr);
+    return JSON.parse(created.stdout).items[0];
+  });
+  const requests = parents.map((parentSessionId) => ({ session_id: B, parent_session_id: parentSessionId }));
+  const responses = await Promise.all(requests.map((request) => cliAsync('register_session', database, request)));
+  assert.deepEqual(responses.map((response) => response.status).sort(), [0, 1]);
+  const winningIndex = responses.findIndex((response) => response.status === 0);
+  const losingIndex = 1 - winningIndex;
+  assert.equal(JSON.parse(responses[losingIndex].stderr).error.code, 'SESSION_CONFLICT');
+  assert.equal(JSON.parse(responses[winningIndex].stdout).parent_session_id, parents[winningIndex]);
+  assert.equal(cliSync('register_session', database, requests[winningIndex]).status, 0);
+  const own = cliSync('add_memories', database, {
+    directory: root, session_id: B, entries: [{ category: 'project', content: 'Child private', visibility: 'personal' }],
+  });
+  assert.equal(own.status, 0, own.stderr);
+  const ownId = JSON.parse(own.stdout).items[0].record_id;
+  const client = mcpClient(t, database);
+  await client.request('initialize', {
+    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'memory-test', version: '1.0.0' },
+  });
+  client.notify('notifications/initialized');
+  const context = await client.request('tools/call', {
+    name: 'get_context', arguments: { directory: root, session_id: B },
+  });
+  assert.deepEqual(new Set(context.structuredContent.items.map((item) => item.record_id)), new Set([records[winningIndex].record_id, ownId]));
+  const denied = await client.request('tools/call', {
+    name: 'read_memory', arguments: { directory: root, session_id: B, record_id: records[losingIndex].record_id },
+  });
+  assert.equal(denied.isError, true);
+  assert.equal(JSON.parse(denied.content[0].text).error.code, 'NOT_FOUND_OR_INACCESSIBLE');
+  client.child.stdin.end();
+  const stopped = await client.finished;
+  assert.equal(stopped.code, 0, stopped.stderr);
+  const fallback = cliSync('read_memory', database, { directory: root, session_id: B, record_id: records[winningIndex].record_id });
+  assert.equal(fallback.status, 0, fallback.stderr);
+  assert.equal(JSON.parse(fallback.stdout).content, `Parent ${parents[winningIndex]}`);
 });
 
 test('receipts recover create, update, and delete results after the writer dies after commit', (t) => {
