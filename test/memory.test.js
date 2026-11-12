@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -67,6 +68,25 @@ test('a batch rolls back all records and revisions if a later insert fails', (t)
   assert.equal(db.prepare('SELECT count(*) AS count FROM memory_revisions').get().count, 0);
 });
 
+test('failed revision writes roll back an update or delete without publishing personal data', (t) => {
+  const { db, project } = fixture(t);
+  const [record] = add(db, project, A, [{ category: 'project', content: 'Private', visibility: 'personal' }]);
+  db.exec("CREATE TRIGGER reject_revision BEFORE INSERT ON memory_revisions WHEN NEW.operation != 'create' BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
+  assert.throws(() => runOperation(db, 'update_memory', {
+    directory: project, session_id: A, record_id: record.record_id, expected_revision: 1,
+    changes: { content: 'Published', global: true },
+  }), isError('DATABASE_ERROR'));
+  assert.throws(() => runOperation(db, 'delete_memory', {
+    directory: project, session_id: A, record_id: record.record_id, expected_revision: 1,
+  }), isError('DATABASE_ERROR'));
+  const current = runOperation(db, 'read_memory', { directory: project, session_id: A, record_id: record.record_id });
+  assert.equal(current.content, 'Private');
+  assert.equal(current.revision, 1);
+  assert.equal(current.visibility, 'personal');
+  assert.throws(() => runOperation(db, 'read_memory', { directory: project, session_id: B, record_id: record.record_id }), isError('NOT_FOUND_OR_INACCESSIBLE'));
+  assert.deepEqual(runOperation(db, 'list_revisions', { directory: project, session_id: A, record_id: record.record_id }).items.map((item) => item.revision), [1]);
+});
+
 test('ancestor inheritance, descendant tags, globals, and pagination exclude unrelated private records', (t) => {
   const { db, project, child, nested, sibling } = fixture(t);
   const [ancestor] = add(db, project, A, [{ category: 'project', content: 'Ancestor' }]);
@@ -101,6 +121,38 @@ test('directory inheritance follows the physical target of a symlink', (t) => {
   add(db, sibling, A, [{ category: 'prime_directives', content: 'Physical target' }]);
   const context = runOperation(db, 'get_context', { directory: link });
   assert.deepEqual(context.items.map((item) => item.content), ['Physical target']);
+});
+
+test('parent segments after symlinks use physical paths for records and databases', (t) => {
+  const { db, project, sibling } = fixture(t);
+  const target = path.join(sibling, 'child');
+  mkdirSync(target);
+  const link = path.join(project, 'linked');
+  symlinkSync(target, link, 'dir');
+  const physicalParent = `${link}${path.sep}..`;
+  const [record] = add(db, physicalParent, A, [{ category: 'project', content: 'Physical' }]);
+  assert.equal(record.source_directory, realpathSync.native(sibling));
+  assert.equal(runOperation(db, 'get_context', { directory: sibling }).items[0].record_id, record.record_id);
+
+  const databasePath = `${physicalParent}${path.sep}routed.sqlite`;
+  assert.equal(initializeDatabase(databasePath).database_path, path.join(realpathSync.native(sibling), 'routed.sqlite'));
+  const opened = openDatabase(databasePath);
+  assert.equal(opened.databasePath, path.join(realpathSync.native(sibling), 'routed.sqlite'));
+  opened.db.close();
+
+  const removed = path.join(sibling, 'removed');
+  mkdirSync(removed);
+  const [missing] = add(db, removed, A, [{ category: 'project', content: 'Before' }]);
+  rmSync(removed, { recursive: true });
+  runOperation(db, 'update_memory', {
+    directory: `${physicalParent}${path.sep}removed`, session_id: A, record_id: missing.record_id,
+    expected_revision: 1, changes: { content: 'After' },
+  });
+  assert.throws(() => runOperation(db, 'update_memory', {
+    directory: `${physicalParent}${path.sep}absent${path.sep}..${path.sep}removed`, session_id: A,
+    record_id: missing.record_id, expected_revision: 2, changes: { content: 'Wrong' },
+  }), isError('DIRECTORY_ERROR'));
+  assert.equal(runOperation(db, 'read_memory', { directory: removed, record_id: missing.record_id }).content, 'After');
 });
 
 test('a child can read permitted parent records but cannot write them', (t) => {
@@ -139,12 +191,45 @@ test('read cursors pin revisions, stale edits fail, and deleted history remains 
   assert.deepEqual(runOperation(db, 'list_revisions', { directory: project, record_id: record.record_id, include_deleted: true }).items.map((item) => item.revision), [3, 2, 1]);
 });
 
+test('small reads do not load every large body or expand an entire body into characters', (t) => {
+  const { db, database, project } = fixture(t);
+  const records = add(db, project, A, Array.from({ length: 6 }, (_, index) => ({
+    category: 'project', content: String(index).repeat(7 * 1024 * 1024), tags: ['lookup'],
+  })));
+  const script = `
+    const { openDatabase, runOperation } = await import(process.argv[1]);
+    const connection = openDatabase(process.argv[2]);
+    const directory = process.argv[3];
+    const list = runOperation(connection.db, 'list_memories', { directory, tag: 'lookup', limit: 1 });
+    const context = runOperation(connection.db, 'get_context', { directory, max_items: 1, max_content_chars: 1 });
+    const read = runOperation(connection.db, 'read_memory', { directory, record_id: process.argv[4], max_chars: 1 });
+    process.stdout.write(JSON.stringify({ list: list.items.length, context: context.items[0].content,
+      content: read.content, has_next: Boolean(read.next_cursor) }));
+    connection.db.close();
+  `;
+  const child = spawnSync(process.execPath, [
+    '--max-old-space-size=48', '--input-type=module', '-e', script,
+    new URL('../src/memory.js', import.meta.url).href, database, project, records[0].record_id,
+  ], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout), { list: 1, context: '0', content: '0', has_next: true });
+});
+
 test('memory bodies preserve embedded nulls and unpaired surrogate code units', (t) => {
   const { db, project } = fixture(t);
-  const original = 'before\u0000middle\ud800after';
+  const original = 'before\u0000middle\ud800after\u{1f642}\udc00';
   const updated = '\u0000updated\udc00';
   const [record] = add(db, project, A, [{ category: 'project', content: original }]);
   assert.equal(runOperation(db, 'read_memory', { directory: project, record_id: record.record_id }).content, original);
+  let cursor;
+  const characters = Array.from(original);
+  for (const [index, character] of characters.entries()) {
+    const page = runOperation(db, 'read_memory', { directory: project, record_id: record.record_id, max_chars: 1, cursor });
+    assert.equal(page.content, character);
+    if (index + 1 === characters.length) assert.equal(page.next_cursor, null);
+    else assert.ok(page.next_cursor);
+    cursor = page.next_cursor ?? undefined;
+  }
   runOperation(db, 'update_memory', {
     directory: project, session_id: A, record_id: record.record_id, expected_revision: 1, changes: { content: updated },
   });
@@ -190,6 +275,21 @@ test('context prioritizes directives and counts only visible omissions', (t) => 
   assert.equal(JSON.stringify(context).includes('Hidden'), false);
 });
 
+test('personal context and lists prioritize the latest write even when timestamps tie', (t) => {
+  const { db, project } = fixture(t);
+  const [first, second] = add(db, project, A, [
+    { category: 'project', content: 'First', visibility: 'personal' },
+    { category: 'project', content: 'Second', visibility: 'personal' },
+  ]);
+  assert.equal(runOperation(db, 'get_context', { directory: project, session_id: A, max_items: 1 }).items[0].record_id, second.record_id);
+  runOperation(db, 'update_memory', {
+    directory: project, session_id: A, record_id: first.record_id, expected_revision: 1, changes: { content: 'First updated' },
+  });
+  db.exec("UPDATE memory_records SET updated_at = '2026-01-01T00:00:00.000Z'");
+  assert.equal(runOperation(db, 'get_context', { directory: project, session_id: A, max_items: 1 }).items[0].record_id, first.record_id);
+  assert.equal(runOperation(db, 'list_memories', { directory: project, session_id: A, limit: 1 }).items[0].record_id, first.record_id);
+});
+
 test('context reads one snapshot while another connection registers a parent and writes', (t) => {
   const { db, database, project } = fixture(t);
   db.exec('PRAGMA journal_mode = WAL');
@@ -222,6 +322,48 @@ test('context reads one snapshot while another connection registers a parent and
   const after = runOperation(db, 'get_context', { directory: project, session_id: B });
   assert.deepEqual(new Set(after.items.map((item) => item.content)), new Set(['Parent', 'New shared']));
   assert.ok(after.items.some((item) => item.record_id === parent.record_id));
+});
+
+test('context and list body reads stay in the same snapshot as their metadata', (t) => {
+  const { db, database, project } = fixture(t);
+  db.exec('PRAGMA journal_mode = WAL');
+  const [record] = add(db, project, A, [{ category: 'project', content: 'First' }]);
+  const peer = openDatabase(database);
+  const originalPrepare = db.prepare.bind(db);
+  let nextRevision = 1;
+  let interleaved = 0;
+  db.prepare = (sql) => {
+    const statement = originalPrepare(sql);
+    if (sql !== 'SELECT content FROM memory_records WHERE id = ?') return statement;
+    return {
+      get(...args) {
+        runOperation(peer.db, 'update_memory', {
+          directory: project, session_id: A, record_id: record.record_id, expected_revision: nextRevision,
+          changes: { content: nextRevision === 1 ? 'Second' : 'Third' },
+        });
+        nextRevision++;
+        interleaved++;
+        return statement.get(...args);
+      },
+    };
+  };
+  let context;
+  let list;
+  try {
+    context = runOperation(db, 'get_context', { directory: project });
+    list = runOperation(db, 'list_memories', { directory: project });
+  } finally {
+    db.prepare = originalPrepare;
+    peer.db.close();
+  }
+  assert.equal(interleaved, 2);
+  assert.equal(context.items[0].revision, 1);
+  assert.equal(context.items[0].content, 'First');
+  assert.equal(list.items[0].revision, 2);
+  assert.equal(list.items[0].excerpt, 'Second');
+  const current = runOperation(db, 'read_memory', { directory: project, record_id: record.record_id });
+  assert.equal(current.revision, 3);
+  assert.equal(current.content, 'Third');
 });
 
 test('an existing connection refuses an incompatible schema for reads and writes', (t) => {

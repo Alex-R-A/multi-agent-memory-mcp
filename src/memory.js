@@ -65,7 +65,7 @@ function boolean(value, name, fallback = false) {
 function absolute(value, name) {
   text(value, name);
   if (!path.isAbsolute(value)) invalid(`${name} must be an absolute path`);
-  return path.normalize(value);
+  return value;
 }
 
 function directory(value, allowMissing = false) {
@@ -79,6 +79,7 @@ function directory(value, allowMissing = false) {
       return path.join(resolved, ...missing);
     } catch (error) {
       if (allowMissing && error.code === 'ENOENT' && path.dirname(current) !== current) {
+        if (path.basename(current) === '..') throw new MemoryError('DIRECTORY_ERROR', `Cannot access directory: ${supplied}`);
         missing.unshift(path.basename(current));
         current = path.dirname(current);
         continue;
@@ -257,7 +258,7 @@ function read(db, callback) {
 function fromRow(row) {
   return {
     ...row,
-    content: JSON.parse(row.content),
+    ...('content' in row ? { content: JSON.parse(row.content) } : {}),
     tags: JSON.parse(row.tags),
     global: Boolean(row.global),
     deleted: Boolean(row.deleted),
@@ -289,9 +290,12 @@ function inScope(record, requestedDirectory, scope) {
 
 function visibleRecords(db, requestedDirectory, sessionId, scope, includeDeleted) {
   const permittedOwners = owners(db, sessionId);
-  const rows = db.prepare(`SELECT * FROM memory_records
-    WHERE (visibility = 'shared' OR owner_session_id = ? OR owner_session_id = ?)
-      AND (? = 1 OR deleted = 0) ORDER BY sequence`).all(
+  const rows = db.prepare(`SELECT m.sequence, m.id, m.directory, m.category, m.title, m.tags,
+    m.visibility, m.owner_session_id, m.global, m.created_by, m.last_writer, m.created_at,
+    m.updated_at, m.revision, m.deleted, r.rowid AS change_sequence FROM memory_records AS m
+    LEFT JOIN memory_revisions AS r ON r.record_id = m.id AND r.revision = m.revision
+    WHERE (m.visibility = 'shared' OR m.owner_session_id = ? OR m.owner_session_id = ?)
+      AND (? = 1 OR m.deleted = 0) ORDER BY m.sequence`).all(
     permittedOwners[0] ?? null,
     permittedOwners[1] ?? null,
     includeDeleted ? 1 : 0,
@@ -300,9 +304,10 @@ function visibleRecords(db, requestedDirectory, sessionId, scope, includeDeleted
 }
 
 function accessibleRecord(db, recordId, requestedDirectory, sessionId, includeDeleted) {
-  const row = db.prepare('SELECT * FROM memory_records WHERE id = ?').get(recordId);
+  const row = db.prepare(`SELECT id, directory, visibility, owner_session_id, global, deleted, revision
+    FROM memory_records WHERE id = ?`).get(recordId);
   if (!row) throw new MemoryError('NOT_FOUND_OR_INACCESSIBLE', 'Record is missing or inaccessible');
-  const record = fromRow(row);
+  const record = row;
   if ((!includeDeleted && record.deleted) || !canSee(record, owners(db, sessionId)) || !inScope(record, requestedDirectory, 'ancestors')) {
     throw new MemoryError('NOT_FOUND_OR_INACCESSIBLE', 'Record is missing or inaccessible');
   }
@@ -371,6 +376,23 @@ function page(items, limit, cursor, key) {
     items: selected,
     next_cursor: offset + selected.length < items.length ? encodeCursor({ key, offset: offset + selected.length }) : null,
   };
+}
+
+function textPage(value, offset, limit) {
+  let start = 0;
+  let skipped = 0;
+  while (skipped < offset && start < value.length) {
+    start += value.codePointAt(start) > 0xffff ? 2 : 1;
+    skipped++;
+  }
+  if (skipped !== offset) invalid('cursor offset is invalid');
+  let end = start;
+  let length = 0;
+  while (length < limit && end < value.length) {
+    end += value.codePointAt(end) > 0xffff ? 2 : 1;
+    length++;
+  }
+  return { content: Array.from(value.slice(start, end)).join(''), length, truncated: end < value.length };
 }
 
 function newSessionId(input) {
@@ -461,12 +483,14 @@ function listMemories(db, input) {
     .filter((record) => owner === undefined || (record.visibility === 'personal' && record.owner_session_id === (owner === 'own' ? sessionId : parentId)))
     .filter((record) => categories === null || categories.includes(record.category))
     .filter((record) => tag === null || record.tags.some((value) => value.toUpperCase() === tag.toUpperCase()))
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.sequence - a.sequence);
+    .sort((a, b) => b.change_sequence - a.change_sequence);
   const key = fingerprint({ requestedDirectory, sessionId, scope, categories, tag: tag?.toUpperCase() ?? null, visibility, owner, includeDeleted, limit });
-  const result = page(records.map((record) => ({
+  const result = page(records, limit, input.cursor, key);
+  const body = tag === null ? db.prepare('SELECT content FROM memory_records WHERE id = ?') : null;
+  result.items = result.items.map((record) => ({
     ...metadata(record),
-    ...(tag === null ? { excerpt: Array.from(record.content).slice(0, 180).join('') } : {}),
-  })), limit, input.cursor, key);
+    ...(body ? { excerpt: textPage(JSON.parse(body.get(record.id).content), 0, 180).content } : {}),
+  }));
   return { ...result, directory_scope: scope };
 }
 
@@ -494,14 +518,11 @@ function readMemory(db, input) {
   if (!canSee(record, owners(db, sessionId)) || !inScope(record, requestedDirectory, 'ancestors')) {
     throw new MemoryError('NOT_FOUND_OR_INACCESSIBLE', 'Record is missing or inaccessible');
   }
-  const characters = Array.from(record.content);
-  if (offset > characters.length) invalid('cursor offset is invalid');
-  const content = characters.slice(offset, offset + maxChars).join('');
-  const nextOffset = offset + Array.from(content).length;
+  const page = textPage(record.content, offset, maxChars);
   return {
     ...metadata(record),
-    content,
-    next_cursor: nextOffset < characters.length ? encodeCursor({ record_id: recordId, revision, offset: nextOffset }) : null,
+    content: page.content,
+    next_cursor: page.truncated ? encodeCursor({ record_id: recordId, revision, offset: offset + page.length }) : null,
   };
 }
 
@@ -596,23 +617,23 @@ function getContext(db, input) {
   const records = visibleRecords(db, requestedDirectory, sessionId, 'ancestors', false)
     .filter((record) => includeAncestors || record.global || record.directory === requestedDirectory)
     .filter((record) => categories === null || categories.includes(record.category))
-    .sort((a, b) => rank(a) - rank(b) || distance(a) - distance(b) || a.sequence - b.sequence);
+    .sort((a, b) => rank(a) - rank(b) || distance(a) - distance(b) ||
+      (rank(a) === 2 || rank(a) === 3 ? b.change_sequence - a.change_sequence : a.sequence - b.sequence));
   const items = [];
   let remaining = maxChars;
+  const body = db.prepare('SELECT content FROM memory_records WHERE id = ?');
   for (const record of records) {
     if (items.length >= maxItems || remaining === 0) break;
-    const titleCharacters = Array.from(record.title ?? '');
-    const shownTitle = titleCharacters.slice(0, remaining);
+    const shownTitle = textPage(record.title ?? '', 0, remaining);
     remaining -= shownTitle.length;
-    const characters = Array.from(record.content);
-    const shownContent = characters.slice(0, remaining);
+    const shownContent = textPage(JSON.parse(body.get(record.id).content), 0, remaining);
     remaining -= shownContent.length;
     items.push({
       ...metadata(record),
-      title: record.title === null ? null : shownTitle.join(''),
-      title_truncated: shownTitle.length < titleCharacters.length,
-      content: shownContent.join(''),
-      truncated: shownContent.length < characters.length,
+      title: record.title === null ? null : shownTitle.content,
+      title_truncated: shownTitle.truncated,
+      content: shownContent.content,
+      truncated: shownContent.truncated,
     });
   }
   return {
