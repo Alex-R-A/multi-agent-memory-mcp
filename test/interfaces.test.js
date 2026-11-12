@@ -147,6 +147,23 @@ test('MCP and CLI share persistent records and reject competing stale writes', a
   client.notify('notifications/initialized');
   const listed = await client.request('tools/list', {});
   assert.ok(listed.tools.some((tool) => tool.name === 'read_memory'));
+  for (const tool of listed.tools) {
+    assert.ok(tool.description, `${tool.name} has no description`);
+    const checkFields = (schema, prefix) => {
+      for (const [name, field] of Object.entries(schema.properties ?? {})) {
+        const fieldName = `${prefix}.${name}`;
+        assert.ok(field.description, `${fieldName} has no description`);
+        if (field.properties) checkFields(field, fieldName);
+        if (field.items?.properties) checkFields(field.items, `${fieldName}[]`);
+      }
+    };
+    checkFields(tool.inputSchema, tool.name);
+  }
+  const definitions = new Map(listed.tools.map((tool) => [tool.name, tool]));
+  assert.match(definitions.get('list_memories').description, /Global records are included/);
+  assert.match(definitions.get('update_memory').description, /publishes the current version/);
+  assert.match(definitions.get('update_memory').inputSchema.properties.changes.properties.tags.description, /Replace the full tag list/);
+  assert.match(definitions.get('get_context').description, /Without session_id only shared records/);
 
   const read = await client.request('tools/call', {
     name: 'read_memory', arguments: { directory: project, session_id: B, record_id: shared.record_id },
