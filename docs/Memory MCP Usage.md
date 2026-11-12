@@ -19,6 +19,8 @@ For a version-one database, stop older server processes, make a SQLite-aware bac
 
 Start the server with `node /absolute/path/to/memory_mcp/src/server.js`, optionally followed by `--db` and the absolute database path. It communicates over standard input and output. Configure the MCP client to launch that command and select the same database as the CLI. [Codex MCP setup](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) describes client configuration. Registering a server changes Codex configuration; this project does not do that automatically.
 
+An MCP input message is limited to 10 MiB of serialized bytes, including the JSON-RPC envelope and any escaping. When this limit is exceeded, the server reports a transport error on stderr and closes the connection; the request is not processed. Use the CLI for larger writes. CLI input and full content replacements are still parsed in memory, so available memory limits their size.
+
 ## Session Identity
 
 Run `node src/cli.js new_session_id` to generate a UUID. Preserve that UUID outside conversation text that may be compacted; generating a new UUID does not recover an earlier session's personal memories. Each write requires the writer's UUID. Shared reads may omit it, but then personal context is unavailable.
@@ -56,7 +58,7 @@ For `add_memories`, `update_memory`, and `delete_memory`, an optional `request_i
 
 `get_context` returns a bounded selection of applicable records, with directives first and personal records ahead of ordinary shared notes. Among personal records at the same directory and priority, it selects the most recently written first. `max_content_chars` bounds returned titles and body text in Unicode code points. The result marks truncated fields and reports visible omitted records; it does not designate a current handoff or verify freshness.
 
-`get_context`, `list_memories`, `list_revisions`, and `read_memory` accept `max_response_bytes`, defaulting to 65,536 and capped at 262,144. It bounds the UTF-8 serialized successful MCP tool result, including metadata and both text and structured representations, but excludes JSON-RPC and client framing. A byte-limited result reports `response_limited`; list excerpts also report `excerpt_truncated`. If required metadata or a single character cannot fit, the operation returns `RESPONSE_LIMIT_TOO_SMALL`. These byte limits are not token limits and cannot prevent a client from truncating the response further.
+`get_context`, `list_memories`, `list_revisions`, and `read_memory` accept `max_response_bytes`, defaulting to 65,536 and capped at 262,144. It bounds the UTF-8 serialized successful MCP tool result, including metadata and both text and structured representations, but excludes JSON-RPC and client framing. The calculation reserves space for modern protocol metadata even for older clients and CLI calls. A byte-limited result reports `response_limited`; list excerpts also report `excerpt_truncated`. If required metadata or a single character cannot fit, the operation returns `RESPONSE_LIMIT_TOO_SMALL`. These byte limits are not token limits and cannot prevent a client from truncating the response further.
 
 ## Directory Behavior
 

@@ -2,8 +2,8 @@
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { McpServer, fromJsonSchema } from '@modelcontextprotocol/server';
-import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { MemoryError, openDatabase, runOperation } from './memory.js';
+import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { MemoryError, openDatabase, runOperation, SERVER_INFO } from './memory.js';
 
 const string = { type: 'string' };
 const integer = { type: 'integer', minimum: 1 };
@@ -13,6 +13,7 @@ const schema = (properties, required = []) => ({ type: 'object', properties, req
 const common = { directory: string, session_id: string };
 const record = { ...common, record_id: string };
 const pagination = { limit: integer, cursor: string, max_response_bytes: integer };
+const MCP_INPUT_LIMIT_BYTES = 10 * 1024 * 1024;
 const entry = schema({
   category: string,
   content: string,
@@ -68,13 +69,20 @@ const tools = {
   },
 };
 
+class ProcessStdioTransport extends StdioServerTransport {
+  async close() {
+    await super.close();
+    process.stdin.destroy();
+  }
+}
+
 let connection;
 try {
   const { values } = parseArgs({ options: { db: { type: 'string' } } });
   connection = openDatabase(values.db);
   serveStdio(() => {
-    const server = new McpServer({ name: 'memory-mcp', version: '0.2.0' }, {
-      instructions: `Memory database: ${connection.databasePath}. CLI script: ${fileURLToPath(new URL('./cli.js', import.meta.url))}. Run it with Node and the same database path if MCP is unavailable. Session UUIDs are cooperative identifiers, not authentication.`,
+    const server = new McpServer(SERVER_INFO, {
+      instructions: `Memory database: ${connection.databasePath}. CLI script: ${fileURLToPath(new URL('./cli.js', import.meta.url))}. MCP input messages are limited to 10 MiB including JSON-RPC framing; larger messages close the connection. Use the CLI with the same database path for larger writes or if MCP is unavailable. Session UUIDs are cooperative identifiers, not authentication.`,
     });
     for (const [name, definition] of Object.entries(tools)) {
       server.registerTool(name, { description: definition.description, inputSchema: fromJsonSchema(definition.input) }, async (args) => {
@@ -88,6 +96,12 @@ try {
       });
     }
     return server;
+  }, {
+    transport: new ProcessStdioTransport(process.stdin, process.stdout, { maxBufferSize: MCP_INPUT_LIMIT_BYTES }),
+    onerror(error) {
+      process.exitCode = 1;
+      process.stderr.write(`${JSON.stringify({ error: { code: 'TRANSPORT_ERROR', message: error.message } })}\n`);
+    },
   });
   process.once('exit', () => connection.db.close());
 } catch (error) {

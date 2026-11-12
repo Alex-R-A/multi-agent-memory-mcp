@@ -374,3 +374,79 @@ test('the MCP context result stays within the requested serialized byte limit', 
   const stopped = await client.finished;
   assert.equal(stopped.code, 0, stopped.stderr);
 });
+
+test('modern MCP results stay within the byte limit for every bounded read', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'memory-mcp-modern-cap-'));
+  const database = path.join(root, 'memory.sqlite3');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const initialized = cliSync('init', database);
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const created = cliSync('add_memories', database, {
+    directory: root, session_id: A,
+    entries: Array.from({ length: 8 }, (_, index) => ({ category: 'project', title: `Record ${index}`, content: '\\"'.repeat(2000) })),
+  });
+  assert.equal(created.status, 0, created.stderr);
+  const recordId = JSON.parse(created.stdout).items[0].record_id;
+  const client = mcpClient(t, database);
+  const meta = {
+    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+    'io.modelcontextprotocol/clientCapabilities': {},
+    'io.modelcontextprotocol/clientInfo': { name: 'memory-test', version: '1.0.0' },
+  };
+  const request = (name, args) => client.request('tools/call', { name, arguments: args, _meta: meta });
+  for (let revision = 1; revision <= 15; revision++) {
+    const updated = await request('update_memory', {
+      directory: root, session_id: A, record_id: recordId, expected_revision: revision, changes: { title: `Revision ${revision}` },
+    });
+    assert.equal(updated.isError, undefined);
+  }
+  const cap = 2048;
+  const version = JSON.parse(readFileSync(path.join(repository, 'package.json'), 'utf8')).version;
+  for (const [name, args] of [
+    ['read_memory', { directory: root, record_id: recordId, max_chars: 4000 }],
+    ['get_context', { directory: root, max_content_chars: 8000 }],
+    ['list_memories', { directory: root, limit: 25 }],
+    ['list_revisions', { directory: root, record_id: recordId, limit: 25 }],
+  ]) {
+    const result = await request(name, { ...args, max_response_bytes: cap });
+    assert.equal(result.isError, undefined, `${name} returned an error`);
+    assert.equal(result.resultType, 'complete');
+    assert.deepEqual(result._meta['io.modelcontextprotocol/serverInfo'], { name: 'memory-mcp', version });
+    assert.equal(result.structuredContent.response_limited, true, `${name} did not exercise the byte limit`);
+    assert.ok(Buffer.byteLength(JSON.stringify(result), 'utf8') <= cap, `${name} exceeded the byte limit`);
+  }
+  client.child.stdin.end();
+  const stopped = await client.finished;
+  assert.equal(stopped.code, 0, stopped.stderr);
+});
+
+test('near-limit MCP writes succeed and oversized requests close without changing memory', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'memory-mcp-input-cap-'));
+  const database = path.join(root, 'memory.sqlite3');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const initialized = cliSync('init', database);
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const client = mcpClient(t, database);
+  await client.request('initialize', {
+    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'memory-test', version: '1.0.0' },
+  });
+  client.notify('notifications/initialized');
+  const accepted = await client.request('tools/call', {
+    name: 'add_memories', arguments: {
+      directory: root, session_id: A, entries: [{ category: 'project', content: 'x'.repeat(10 * 1024 * 1024 - 65536) }],
+    },
+  });
+  assert.equal(accepted.isError, undefined);
+  const recordId = accepted.structuredContent.items[0].record_id;
+  await assert.rejects(client.request('tools/call', {
+    name: 'add_memories', arguments: {
+      directory: root, session_id: A, entries: [{ category: 'project', content: 'x'.repeat(10 * 1024 * 1024) }],
+    },
+  }), /MCP exited:/);
+  const stopped = await client.finished;
+  assert.notEqual(stopped.code, 0);
+  assert.match(stopped.stderr, /ReadBuffer exceeded maximum size/);
+  const listed = cliSync('list_memories', database, { directory: root });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout).items.map((item) => item.record_id), [recordId]);
+});

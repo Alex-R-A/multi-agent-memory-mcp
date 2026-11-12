@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BodyError, copyBody, migrateLegacyBody, readBody, writeBody } from './bodies.js';
 
+export const SERVER_INFO = { name: 'memory-mcp', version: '0.2.0' };
 const APPLICATION_ID = 0x4d4d4350;
 const SCHEMA_VERSION = 2;
 const databasePaths = new WeakMap();
@@ -499,7 +500,10 @@ function page(items, limit, cursor, key, state) {
 
 function fitsResult(db, result, maxBytes) {
   const structured = { ...result, database_path: databasePaths.get(db) ?? '' };
-  const payload = { content: [{ type: 'text', text: JSON.stringify(structured) }], structuredContent: structured };
+  const payload = {
+    content: [{ type: 'text', text: JSON.stringify(structured) }], structuredContent: structured,
+    resultType: 'complete', _meta: { 'io.modelcontextprotocol/serverInfo': SERVER_INFO },
+  };
   return Buffer.byteLength(JSON.stringify(payload), 'utf8') <= maxBytes;
 }
 
