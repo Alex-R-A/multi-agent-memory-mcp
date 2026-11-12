@@ -138,7 +138,7 @@ test('MCP and CLI share persistent records and reject competing stale writes', a
   const initializedMcp = await client.request('initialize', {
     protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'memory-test', version: '1.0.0' },
   });
-  assert.equal(initializedMcp.serverInfo.name, 'memory-mcp');
+  assert.equal(initializedMcp.serverInfo.name, 'memoria-maxima-mcp');
   assert.equal(initializedMcp.serverInfo.version, JSON.parse(readFileSync(path.join(repository, 'package.json'), 'utf8')).version);
   assert.ok(initializedMcp.instructions.includes(JSON.parse(initialized.stdout).database_path));
   assert.ok(initializedMcp.instructions.includes(cli));
@@ -411,7 +411,7 @@ test('modern MCP results stay within the byte limit for every bounded read', asy
     const result = await request(name, { ...args, max_response_bytes: cap });
     assert.equal(result.isError, undefined, `${name} returned an error`);
     assert.equal(result.resultType, 'complete');
-    assert.deepEqual(result._meta['io.modelcontextprotocol/serverInfo'], { name: 'memory-mcp', version });
+    assert.deepEqual(result._meta['io.modelcontextprotocol/serverInfo'], { name: 'memoria-maxima-mcp', version });
     assert.equal(result.structuredContent.response_limited, true, `${name} did not exercise the byte limit`);
     assert.ok(Buffer.byteLength(JSON.stringify(result), 'utf8') <= cap, `${name} exceeded the byte limit`);
   }

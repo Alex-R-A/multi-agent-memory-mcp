@@ -1,5 +1,5 @@
 {
-  "name": "memory-mcp",
+  "name": "memoria-maxima-mcp",
   "version": "0.2.0",
   "private": true,
   "type": "module",
@@ -8,7 +8,8 @@
   },
   "bin": {
     "memory-cli": "./src/cli.js",
-    "memory-mcp": "./src/server.js"
+    "memory-mcp": "./src/server.js",
+    "memoria-maxima-mcp": "./src/server.js"
   },
   "scripts": {
     "test": "node --test"

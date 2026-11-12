@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BodyError, copyBody, migrateLegacyBody, readBody, writeBody } from './bodies.js';
 
-export const SERVER_INFO = { name: 'memory-mcp', version: '0.2.0' };
+export const SERVER_INFO = { name: 'memoria-maxima-mcp', version: '0.2.0' };
 const APPLICATION_ID = 0x4d4d4350;
 const SCHEMA_VERSION = 2;
 const databasePaths = new WeakMap();
