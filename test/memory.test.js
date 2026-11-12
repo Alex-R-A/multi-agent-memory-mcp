@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -288,6 +289,26 @@ test('personal context and lists prioritize the latest write even when timestamp
   db.exec("UPDATE memory_records SET updated_at = '2026-01-01T00:00:00.000Z'");
   assert.equal(runOperation(db, 'get_context', { directory: project, session_id: A, max_items: 1 }).items[0].record_id, first.record_id);
   assert.equal(runOperation(db, 'list_memories', { directory: project, session_id: A, limit: 1 }).items[0].record_id, first.record_id);
+});
+
+test('list cursors from the previous ordering are rejected instead of silently returning the wrong page', (t) => {
+  const { db, project } = fixture(t);
+  add(db, project, A, [
+    { category: 'project', content: 'First' },
+    { category: 'project', content: 'Second' },
+  ]);
+  const oldRequest = {
+    requestedDirectory: realpathSync.native(project), sessionId: A, scope: 'ancestors', categories: null,
+    tag: null, visibility: 'all', includeDeleted: false, limit: 1,
+  };
+  const oldKey = createHash('sha256').update(JSON.stringify(oldRequest)).digest('hex');
+  const oldCursor = Buffer.from(JSON.stringify({ key: oldKey, offset: 1 })).toString('base64url');
+  assert.throws(() => runOperation(db, 'list_memories', {
+    directory: project, session_id: A, limit: 1, cursor: oldCursor,
+  }), isError('INVALID_ARGUMENT'));
+  const first = runOperation(db, 'list_memories', { directory: project, session_id: A, limit: 1 });
+  const second = runOperation(db, 'list_memories', { directory: project, session_id: A, limit: 1, cursor: first.next_cursor });
+  assert.notEqual(first.items[0].record_id, second.items[0].record_id);
 });
 
 test('context reads one snapshot while another connection registers a parent and writes', (t) => {

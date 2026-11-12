@@ -484,7 +484,8 @@ function listMemories(db, input) {
     .filter((record) => categories === null || categories.includes(record.category))
     .filter((record) => tag === null || record.tags.some((value) => value.toUpperCase() === tag.toUpperCase()))
     .sort((a, b) => b.change_sequence - a.change_sequence);
-  const key = fingerprint({ requestedDirectory, sessionId, scope, categories, tag: tag?.toUpperCase() ?? null, visibility, owner, includeDeleted, limit });
+  const key = fingerprint({ requestedDirectory, sessionId, scope, categories, tag: tag?.toUpperCase() ?? null,
+    visibility, owner, includeDeleted, limit, order: 'revision_sequence_v1' });
   const result = page(records, limit, input.cursor, key);
   const body = tag === null ? db.prepare('SELECT content FROM memory_records WHERE id = ?') : null;
   result.items = result.items.map((record) => ({
