@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -139,6 +139,7 @@ test('MCP and CLI share persistent records and reject competing stale writes', a
     protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'memory-test', version: '1.0.0' },
   });
   assert.equal(initializedMcp.serverInfo.name, 'memory-mcp');
+  assert.equal(initializedMcp.serverInfo.version, JSON.parse(readFileSync(path.join(repository, 'package.json'), 'utf8')).version);
   assert.ok(initializedMcp.instructions.includes(JSON.parse(initialized.stdout).database_path));
   assert.ok(initializedMcp.instructions.includes(cli));
   client.notify('notifications/initialized');
@@ -275,4 +276,101 @@ test('two MCP server processes reject one competing update to the same revision'
   for (const client of clients) client.child.stdin.end();
   const stopped = await Promise.all(clients.map((client) => client.finished));
   for (const result of stopped) assert.equal(result.code, 0, result.stderr);
+});
+
+test('concurrent CLI retries with the same request ID create one record', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'memory-mcp-retry-'));
+  const database = path.join(root, 'memory.sqlite3');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const initialized = cliSync('init', database);
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const args = { directory: root, session_id: A, request_id: 'same-request', entries: [{ category: 'project', content: 'Once' }] };
+  const responses = await Promise.all([cliAsync('add_memories', database, args), cliAsync('add_memories', database, args)]);
+  for (const response of responses) assert.equal(response.status, 0, response.stderr);
+  assert.equal(JSON.parse(responses[0].stdout).items[0].record_id, JSON.parse(responses[1].stdout).items[0].record_id);
+  const listed = cliSync('list_memories', database, { directory: root });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.equal(JSON.parse(listed.stdout).items.length, 1);
+});
+
+test('receipts recover create, update, and delete results after the writer dies after commit', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'memory-mcp-lost-response-'));
+  const database = path.join(root, 'memory.sqlite3');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const initialized = cliSync('init', database);
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const script = `
+    const { openDatabase, runOperation } = await import(process.argv[1]);
+    const connection = openDatabase(process.argv[2]);
+    runOperation(connection.db, process.argv[3], JSON.parse(process.argv[4]));
+    process.kill(process.pid, 'SIGKILL');
+  `;
+  const loseResponse = (operation, args) => {
+    const child = spawnSync(process.execPath, [
+      '--input-type=module', '-e', script, new URL('../src/memory.js', import.meta.url).href,
+      database, operation, JSON.stringify(args),
+    ], { encoding: 'utf8', env: environment, timeout: 30000 });
+    assert.equal(child.signal, 'SIGKILL', child.stderr);
+    const retry = cliSync(operation, database, args);
+    assert.equal(retry.status, 0, retry.stderr);
+    return JSON.parse(retry.stdout);
+  };
+  const create = { directory: root, session_id: A, request_id: 'create', entries: [{ category: 'project', content: 'Once' }] };
+  const created = loseResponse('add_memories', create);
+  const recordId = created.items[0].record_id;
+  const updated = loseResponse('update_memory', {
+    directory: root, session_id: A, record_id: recordId, expected_revision: 1, request_id: 'update', changes: { content: 'Updated' },
+  });
+  assert.equal(updated.revision, 2);
+  const deleted = loseResponse('delete_memory', {
+    directory: root, session_id: A, record_id: recordId, expected_revision: 2, request_id: 'delete',
+  });
+  assert.equal(deleted.revision, 3);
+  const listed = cliSync('list_memories', database, { directory: root, include_deleted: true });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.equal(JSON.parse(listed.stdout).items.length, 1);
+  const revisions = cliSync('list_revisions', database, { directory: root, record_id: recordId, include_deleted: true });
+  assert.equal(revisions.status, 0, revisions.stderr);
+  assert.deepEqual(JSON.parse(revisions.stdout).items.map((item) => item.revision), [3, 2, 1]);
+});
+
+test('the MCP context result stays within the requested serialized byte limit', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'memory-mcp-context-cap-'));
+  const database = path.join(root, 'memory.sqlite3');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const initialized = cliSync('init', database);
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const created = cliSync('add_memories', database, {
+    directory: root, session_id: A,
+    entries: [{ category: 'prime_directives', content: '\u{1f642}\\"'.repeat(2000), tags: ['tag\\"'.repeat(15)] }],
+  });
+  assert.equal(created.status, 0, created.stderr);
+  const client = mcpClient(t, database);
+  await client.request('initialize', {
+    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'memory-test', version: '1.0.0' },
+  });
+  client.notify('notifications/initialized');
+  const cap = 2048;
+  const response = await client.request('tools/call', {
+    name: 'get_context', arguments: { directory: root, max_response_bytes: cap, max_content_chars: 8000 },
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(response), 'utf8') <= cap);
+  assert.equal(response.structuredContent.response_limited, true);
+  assert.equal(response.structuredContent.items[0].truncated, true);
+  const recordId = response.structuredContent.items[0].record_id;
+  const list = await client.request('tools/call', {
+    name: 'list_memories', arguments: { directory: root, max_response_bytes: cap },
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(list), 'utf8') <= cap);
+  assert.equal(list.structuredContent.items[0].record_id, recordId);
+  assert.equal(list.structuredContent.items[0].excerpt_truncated, true);
+  const read = await client.request('tools/call', {
+    name: 'read_memory', arguments: { directory: root, record_id: recordId, max_response_bytes: cap },
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(read), 'utf8') <= cap);
+  assert.equal(read.structuredContent.response_limited, true);
+  assert.ok(read.structuredContent.next_cursor);
+  client.child.stdin.end();
+  const stopped = await client.finished;
+  assert.equal(stopped.code, 0, stopped.stderr);
 });

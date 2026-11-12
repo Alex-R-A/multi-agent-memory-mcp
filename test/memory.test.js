@@ -88,6 +88,46 @@ test('failed revision writes roll back an update or delete without publishing pe
   assert.deepEqual(runOperation(db, 'list_revisions', { directory: project, session_id: A, record_id: record.record_id }).items.map((item) => item.revision), [1]);
 });
 
+test('request IDs replay committed writes and reject conflicting reuse', (t) => {
+  const { db, project, child } = fixture(t);
+  const create = { directory: child, session_id: A, request_id: 'create-1', entries: [{ category: 'project', content: 'First' }] };
+  const first = runOperation(db, 'add_memories', create);
+  const retry = runOperation(db, 'add_memories', { entries: create.entries, request_id: create.request_id, session_id: A, directory: child });
+  assert.deepEqual(retry, first);
+  assert.equal(runOperation(db, 'list_memories', { directory: child }).items.length, 1);
+  assert.throws(() => runOperation(db, 'add_memories', {
+    ...create, entries: [{ category: 'project', content: 'Different' }],
+  }), isError('REQUEST_ID_CONFLICT'));
+  const recordId = first.items[0].record_id;
+  const update = { directory: child, session_id: A, record_id: recordId, expected_revision: 1,
+    request_id: 'update-1', changes: { content: 'Second' } };
+  const updated = runOperation(db, 'update_memory', update);
+  runOperation(db, 'update_memory', {
+    directory: child, session_id: B, record_id: recordId, expected_revision: 2, changes: { content: 'Third' },
+  });
+  assert.deepEqual(runOperation(db, 'update_memory', update), updated);
+  assert.equal(runOperation(db, 'read_memory', { directory: child, record_id: recordId }).content, 'Third');
+  assert.throws(() => runOperation(db, 'delete_memory', {
+    directory: child, session_id: A, record_id: recordId, expected_revision: 3, request_id: 'update-1',
+  }), isError('REQUEST_ID_CONFLICT'));
+  const remove = { directory: child, session_id: A, record_id: recordId, expected_revision: 3, request_id: 'delete-1' };
+  assert.deepEqual(runOperation(db, 'delete_memory', remove), runOperation(db, 'delete_memory', remove));
+  rmSync(child, { recursive: true });
+  assert.deepEqual(runOperation(db, 'add_memories', create), first);
+  assert.equal(runOperation(db, 'list_memories', { directory: project, directory_scope: 'descendants', include_deleted: true }).items.length, 1);
+});
+
+test('a failed receipt insert rolls back the record, revision, and chunks', (t) => {
+  const { db, project } = fixture(t);
+  db.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON write_receipts BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
+  assert.throws(() => runOperation(db, 'add_memories', {
+    directory: project, session_id: A, request_id: 'create-1', entries: [{ category: 'project', content: 'Data' }],
+  }), isError('DATABASE_ERROR'));
+  for (const table of ['memory_records', 'memory_revisions', 'memory_chunks', 'write_receipts']) {
+    assert.equal(db.prepare(`SELECT count(*) AS count FROM ${table}`).get().count, 0);
+  }
+});
+
 test('ancestor inheritance, descendant tags, globals, and pagination exclude unrelated private records', (t) => {
   const { db, project, child, nested, sibling } = fixture(t);
   const [ancestor] = add(db, project, A, [{ category: 'project', content: 'Ancestor' }]);
@@ -216,6 +256,32 @@ test('small reads do not load every large body or expand an entire body into cha
   assert.deepEqual(JSON.parse(child.stdout), { list: 1, context: '0', content: '0', has_next: true });
 });
 
+test('records larger than the Node heap can be read, edited, and deleted', (t) => {
+  const { db, database, project } = fixture(t);
+  const [record] = add(db, project, A, [{ category: 'project', content: `${'x'.repeat(20 * 1024 * 1024 - 1)}z` }]);
+  const script = `
+    const { openDatabase, runOperation } = await import(process.argv[1]);
+    const connection = openDatabase(process.argv[2]);
+    const directory = process.argv[3];
+    const record_id = process.argv[4];
+    const session_id = process.argv[5];
+    const first = runOperation(connection.db, 'read_memory', { directory, record_id, max_chars: 1 });
+    runOperation(connection.db, 'update_memory', { directory, session_id, record_id, expected_revision: 1, changes: { title: 'Edited' } });
+    runOperation(connection.db, 'delete_memory', { directory, session_id, record_id, expected_revision: 2 });
+    const history = runOperation(connection.db, 'list_revisions', { directory, record_id, include_deleted: true });
+    const cursor = Buffer.from(JSON.stringify({ record_id, revision: 3, offset: 20 * 1024 * 1024 - 1 })).toString('base64url');
+    const tail = runOperation(connection.db, 'read_memory', { directory, record_id, include_deleted: true, max_chars: 1, cursor });
+    process.stdout.write(JSON.stringify({ content: first.content, has_next: Boolean(first.next_cursor), revisions: history.items.length, tail: tail.content }));
+    connection.db.close();
+  `;
+  const child = spawnSync(process.execPath, [
+    '--max-old-space-size=16', '--input-type=module', '-e', script,
+    new URL('../src/memory.js', import.meta.url).href, database, project, record.record_id, A,
+  ], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout), { content: 'x', has_next: true, revisions: 3, tail: 'z' });
+});
+
 test('memory bodies preserve embedded nulls and unpaired surrogate code units', (t) => {
   const { db, project } = fixture(t);
   const original = 'before\u0000middle\ud800after\u{1f642}\udc00';
@@ -311,6 +377,148 @@ test('list cursors from the previous ordering are rejected instead of silently r
   assert.notEqual(first.items[0].record_id, second.items[0].record_id);
 });
 
+test('visible changes invalidate list cursors while unrelated private changes do not', (t) => {
+  const { db, project } = fixture(t);
+  const [first] = add(db, project, A, [
+    { category: 'project', content: 'First' },
+    { category: 'project', content: 'Second' },
+    { category: 'project', content: 'Third' },
+  ]);
+  const page = runOperation(db, 'list_memories', { directory: project, session_id: B, limit: 1 });
+  add(db, project, C, [{ category: 'project', content: 'Hidden', visibility: 'personal' }]);
+  const next = runOperation(db, 'list_memories', { directory: project, session_id: B, limit: 1, cursor: page.next_cursor });
+  assert.notEqual(next.items[0].record_id, page.items[0].record_id);
+  runOperation(db, 'update_memory', {
+    directory: project, session_id: A, record_id: first.record_id, expected_revision: 1, changes: { content: 'Changed' },
+  });
+  assert.throws(() => runOperation(db, 'list_memories', {
+    directory: project, session_id: B, limit: 1, cursor: page.next_cursor,
+  }), isError('PAGINATION_CHANGED'));
+  const history = runOperation(db, 'list_revisions', { directory: project, record_id: first.record_id, limit: 1 });
+  runOperation(db, 'update_memory', {
+    directory: project, session_id: A, record_id: first.record_id, expected_revision: 2, changes: { content: 'Changed again' },
+  });
+  assert.throws(() => runOperation(db, 'list_revisions', {
+    directory: project, record_id: first.record_id, limit: 1, cursor: history.next_cursor,
+  }), isError('PAGINATION_CHANGED'));
+});
+
+test('context byte budget includes metadata and both MCP result representations', (t) => {
+  const { db, database, project } = fixture(t);
+  add(db, project, A, [
+    { category: 'prime_directives', title: 'Directive', content: '\u{1f642}\\"'.repeat(2000), tags: ['tag\\"'.repeat(15)] },
+    { category: 'project', content: 'Later' },
+  ]);
+  const cap = 2048;
+  const context = runOperation(db, 'get_context', { directory: project, max_content_chars: 8000, max_response_bytes: cap });
+  const structured = { ...context, database_path: realpathSync.native(database) };
+  const result = { content: [{ type: 'text', text: JSON.stringify(structured) }], structuredContent: structured };
+  assert.ok(Buffer.byteLength(JSON.stringify(result), 'utf8') <= cap);
+  assert.equal(context.response_limited, true);
+  assert.equal(context.items[0].truncated, true);
+  assert.equal(context.omitted_count, 1);
+  assert.throws(() => runOperation(db, 'get_context', { directory: project, max_response_bytes: 1 }), isError('RESPONSE_LIMIT_TOO_SMALL'));
+});
+
+test('byte-limited lists and reads continue without dropping records or Unicode content', (t) => {
+  const { db, database, project } = fixture(t);
+  const body = 'A\u{1f642}\u0000\ud800Z'.repeat(500);
+  const tags = ['shared tag', ...Array.from({ length: 10 }, (_, index) => `tag-${index}-${'x'.repeat(50)}`)];
+  const records = add(db, project, A, Array.from({ length: 5 }, () => ({ category: 'project', content: body, tags })));
+  const cap = 4096;
+  const fits = (value) => {
+    const structured = { ...value, database_path: realpathSync.native(database) };
+    const response = { content: [{ type: 'text', text: JSON.stringify(structured) }], structuredContent: structured };
+    return Buffer.byteLength(JSON.stringify(response), 'utf8') <= cap;
+  };
+  const seen = [];
+  let cursor;
+  let sawLimit = false;
+  for (let index = 0; index < records.length; index++) {
+    const result = runOperation(db, 'list_memories', {
+      directory: project, tag: 'shared tag', limit: 5, max_response_bytes: cap, cursor,
+    });
+    assert.ok(fits(result));
+    sawLimit ||= result.response_limited;
+    seen.push(...result.items.map((item) => item.record_id));
+    cursor = result.next_cursor ?? undefined;
+    if (cursor === undefined) break;
+  }
+  assert.equal(cursor, undefined);
+  assert.equal(sawLimit, true);
+  assert.deepEqual(new Set(seen), new Set(records.map((record) => record.record_id)));
+  assert.equal(seen.length, records.length);
+
+  cursor = undefined;
+  let restored = '';
+  sawLimit = false;
+  for (let index = 0; index < 30; index++) {
+    const result = runOperation(db, 'read_memory', {
+      directory: project, record_id: records[0].record_id, max_chars: 32768, max_response_bytes: cap, cursor,
+    });
+    assert.ok(fits(result));
+    assert.ok(result.content.length > 0);
+    sawLimit ||= result.response_limited;
+    restored += result.content;
+    cursor = result.next_cursor ?? undefined;
+    if (cursor === undefined) break;
+  }
+  assert.equal(cursor, undefined);
+  assert.equal(sawLimit, true);
+  assert.equal(restored, body);
+  assert.throws(() => runOperation(db, 'read_memory', {
+    directory: project, record_id: records[0].record_id, max_response_bytes: 1,
+  }), isError('RESPONSE_LIMIT_TOO_SMALL'));
+});
+
+test('oversized required metadata is reported and remains readable with a larger budget', (t) => {
+  const { db, project } = fixture(t);
+  const tags = Array.from({ length: 50 }, (_, index) => `${String(index).padStart(2, '0')}${'\u0000'.repeat(126)}`);
+  const [record] = add(db, project, A, [{ category: 'project', content: 'Data', tags }]);
+  const context = runOperation(db, 'get_context', { directory: project, max_response_bytes: 2048 });
+  assert.equal(context.response_limited, true);
+  assert.equal(context.omitted_count, 1);
+  assert.equal(context.items.length, 0);
+  assert.throws(() => runOperation(db, 'read_memory', {
+    directory: project, record_id: record.record_id, max_response_bytes: 2048,
+  }), isError('RESPONSE_LIMIT_TOO_SMALL'));
+  const read = runOperation(db, 'read_memory', { directory: project, record_id: record.record_id, max_response_bytes: 262144 });
+  assert.deepEqual(read.tags, tags);
+  assert.equal(read.content, 'Data');
+  const list = runOperation(db, 'list_memories', { directory: project, tag: tags[0], max_response_bytes: 262144 });
+  assert.deepEqual(list.items[0].tags, tags);
+});
+
+test('byte-limited revision lists return every revision across pages', (t) => {
+  const { db, database, project } = fixture(t);
+  const [record] = add(db, project, A, [{ category: 'project', content: 'Initial' }]);
+  for (let revision = 1; revision <= 15; revision++) {
+    runOperation(db, 'update_memory', {
+      directory: project, session_id: A, record_id: record.record_id, expected_revision: revision,
+      changes: { content: `Version ${revision + 1}` },
+    });
+  }
+  const cap = 1600;
+  const revisions = [];
+  let cursor;
+  let sawLimit = false;
+  for (let index = 0; index < 16; index++) {
+    const result = runOperation(db, 'list_revisions', {
+      directory: project, record_id: record.record_id, limit: 100, max_response_bytes: cap, cursor,
+    });
+    const structured = { ...result, database_path: realpathSync.native(database) };
+    const response = { content: [{ type: 'text', text: JSON.stringify(structured) }], structuredContent: structured };
+    assert.ok(Buffer.byteLength(JSON.stringify(response), 'utf8') <= cap);
+    revisions.push(...result.items.map((item) => item.revision));
+    sawLimit ||= result.response_limited;
+    cursor = result.next_cursor ?? undefined;
+    if (cursor === undefined) break;
+  }
+  assert.equal(cursor, undefined);
+  assert.equal(sawLimit, true);
+  assert.deepEqual(revisions, Array.from({ length: 16 }, (_, index) => 16 - index));
+});
+
 test('context reads one snapshot while another connection registers a parent and writes', (t) => {
   const { db, database, project } = fixture(t);
   db.exec('PRAGMA journal_mode = WAL');
@@ -355,16 +563,16 @@ test('context and list body reads stay in the same snapshot as their metadata', 
   let interleaved = 0;
   db.prepare = (sql) => {
     const statement = originalPrepare(sql);
-    if (sql !== 'SELECT content FROM memory_records WHERE id = ?') return statement;
+    if (!sql.includes('FROM memory_chunks')) return statement;
     return {
-      get(...args) {
+      iterate(...args) {
         runOperation(peer.db, 'update_memory', {
           directory: project, session_id: A, record_id: record.record_id, expected_revision: nextRevision,
           changes: { content: nextRevision === 1 ? 'Second' : 'Third' },
         });
         nextRevision++;
         interleaved++;
-        return statement.get(...args);
+        return statement.iterate(...args);
       },
     };
   };
@@ -389,7 +597,7 @@ test('context and list body reads stay in the same snapshot as their metadata', 
 
 test('an existing connection refuses an incompatible schema for reads and writes', (t) => {
   const { db, project } = fixture(t);
-  db.exec('PRAGMA user_version = 2');
+  db.exec('PRAGMA user_version = 999');
   assert.throws(() => runOperation(db, 'get_context', { directory: project, session_id: A }), isError('SCHEMA_INCOMPATIBLE'));
   assert.throws(() => add(db, project, A, [{ category: 'project', content: 'New' }]), isError('SCHEMA_INCOMPATIBLE'));
 });

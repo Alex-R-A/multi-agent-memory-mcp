@@ -12,7 +12,7 @@ const strings = { type: 'array', items: string };
 const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const common = { directory: string, session_id: string };
 const record = { ...common, record_id: string };
-const pagination = { limit: integer, cursor: string };
+const pagination = { limit: integer, cursor: string, max_response_bytes: integer };
 const entry = schema({
   category: string,
   content: string,
@@ -32,8 +32,8 @@ const tools = {
     input: schema({ session_id: string, parent_session_id: string }, ['session_id']),
   },
   add_memories: {
-    description: 'Atomically create one or more records in an existing absolute directory. A session UUID is required for every write.',
-    input: schema({ ...common, entries: { type: 'array', items: entry, minItems: 1, maxItems: 100 } }, ['directory', 'session_id', 'entries']),
+    description: 'Atomically create records. Reuse a request_id after a lost response to avoid creating duplicates.',
+    input: schema({ ...common, request_id: string, entries: { type: 'array', items: entry, minItems: 1, maxItems: 100 } }, ['directory', 'session_id', 'entries']),
   },
   list_memories: {
     description: 'List visible records. Tag searches default to the directory and all descendants; other searches default to ancestors.',
@@ -45,26 +45,26 @@ const tools = {
   },
   read_memory: {
     description: 'Read visible memory content in pages. A continuation cursor retains the selected revision.',
-    input: schema({ ...record, revision: integer, max_chars: integer, cursor: string, include_deleted: boolean }, ['directory', 'record_id']),
+    input: schema({ ...record, revision: integer, max_chars: integer, cursor: string, include_deleted: boolean, max_response_bytes: integer }, ['directory', 'record_id']),
   },
   update_memory: {
     description: 'Update a record at its source directory. Supply the revision last observed; changing a personal record to global makes its current version shared.',
     input: schema({
-      ...record, expected_revision: integer,
+      ...record, expected_revision: integer, request_id: string,
       changes: schema({ content: string, title: { type: ['string', 'null'] }, tags: strings, global: boolean }),
     }, ['directory', 'session_id', 'record_id', 'expected_revision', 'changes']),
   },
   delete_memory: {
     description: 'Hide a record at its source directory while retaining its revisions. A current revision is required.',
-    input: schema({ ...record, expected_revision: integer }, ['directory', 'session_id', 'record_id', 'expected_revision']),
+    input: schema({ ...record, expected_revision: integer, request_id: string }, ['directory', 'session_id', 'record_id', 'expected_revision']),
   },
   list_revisions: {
     description: 'List visible historical revisions of a record. Deleted records require include_deleted.',
     input: schema({ ...record, include_deleted: boolean, ...pagination }, ['directory', 'record_id']),
   },
   get_context: {
-    description: 'Get a bounded view of eligible global, ancestor, and local records, prioritizing directives and personal records.',
-    input: schema({ ...common, categories: strings, max_items: integer, max_content_chars: integer, include_ancestors: boolean }, ['directory']),
+    description: 'Get a bounded view of eligible records. max_response_bytes limits the serialized MCP result, including both representations.',
+    input: schema({ ...common, categories: strings, max_items: integer, max_content_chars: integer, max_response_bytes: integer, include_ancestors: boolean }, ['directory']),
   },
 };
 
@@ -73,7 +73,7 @@ try {
   const { values } = parseArgs({ options: { db: { type: 'string' } } });
   connection = openDatabase(values.db);
   serveStdio(() => {
-    const server = new McpServer({ name: 'memory-mcp', version: '0.1.0' }, {
+    const server = new McpServer({ name: 'memory-mcp', version: '0.2.0' }, {
       instructions: `Memory database: ${connection.databasePath}. CLI script: ${fileURLToPath(new URL('./cli.js', import.meta.url))}. Run it with Node and the same database path if MCP is unavailable. Session UUIDs are cooperative identifiers, not authentication.`,
     });
     for (const [name, definition] of Object.entries(tools)) {

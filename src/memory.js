@@ -3,10 +3,30 @@ import { closeSync, mkdirSync, openSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { BodyError, copyBody, migrateLegacyBody, readBody, writeBody } from './bodies.js';
 
 const APPLICATION_ID = 0x4d4d4350;
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+const databasePaths = new WeakMap();
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SUPPORT_TABLES = `
+  CREATE TABLE memory_chunks (
+    record_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (record_id, revision, chunk_index),
+    FOREIGN KEY (record_id, revision) REFERENCES memory_revisions(record_id, revision)
+  );
+  CREATE TABLE write_receipts (
+    session_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    result TEXT NOT NULL,
+    PRIMARY KEY (session_id, request_id)
+  );
+`;
 
 export class MemoryError extends Error {
   constructor(code, message) {
@@ -118,6 +138,7 @@ function title(value) {
 
 function databaseError(error) {
   if (error instanceof MemoryError) return error;
+  if (error instanceof BodyError) return new MemoryError(error.code, error.message);
   if (/\b(?:locked|busy)\b/i.test(error.message)) {
     return new MemoryError('DATABASE_BUSY', 'The database is busy');
   }
@@ -177,6 +198,7 @@ export function initializeDatabase(databasePath) {
         session_id TEXT PRIMARY KEY,
         parent_session_id TEXT
       );
+      ${SUPPORT_TABLES}
       PRAGMA application_id = ${APPLICATION_ID};
       PRAGMA user_version = ${SCHEMA_VERSION};
       COMMIT;
@@ -192,7 +214,7 @@ export function initializeDatabase(databasePath) {
   return { database_path: realpathSync.native(filename), schema_version: SCHEMA_VERSION };
 }
 
-export function openDatabase(databasePath) {
+function connectDatabase(databasePath) {
   const filename = resolveDatabasePath(databasePath);
   let actualPath;
   try {
@@ -208,10 +230,10 @@ export function openDatabase(databasePath) {
     db = new DatabaseSync(actualPath, { timeout: 5000 });
     db.exec('PRAGMA foreign_keys = ON');
     const applicationId = db.prepare('PRAGMA application_id').get().application_id;
-    const version = db.prepare('PRAGMA user_version').get().user_version;
-    if (applicationId !== APPLICATION_ID || version !== SCHEMA_VERSION) {
+    if (applicationId !== APPLICATION_ID) {
       throw new MemoryError('SCHEMA_INCOMPATIBLE', 'Database is not a compatible memory database');
     }
+    databasePaths.set(db, actualPath);
     return { db, databasePath: actualPath };
   } catch (error) {
     db?.close();
@@ -219,14 +241,84 @@ export function openDatabase(databasePath) {
   }
 }
 
-function write(db, callback) {
+export function openDatabase(databasePath) {
+  const connection = connectDatabase(databasePath);
+  try {
+    const version = connection.db.prepare('PRAGMA user_version').get().user_version;
+    if (version !== SCHEMA_VERSION) {
+      throw new MemoryError('SCHEMA_INCOMPATIBLE', version === 1
+        ? 'Database requires migration with memory-cli migrate' : 'Database is not a compatible memory database');
+    }
+    return connection;
+  } catch (error) {
+    connection.db.close();
+    throw databaseError(error);
+  }
+}
+
+export function migrateDatabase(databasePath) {
+  const { db, databasePath: actualPath } = connectDatabase(databasePath);
+  let active = false;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    active = true;
+    const version = db.prepare('PRAGMA user_version').get().user_version;
+    if (version === SCHEMA_VERSION) {
+      db.exec('COMMIT');
+      active = false;
+      return { database_path: actualPath, schema_version: version, migrated: false };
+    }
+    if (version !== 1) throw new MemoryError('SCHEMA_INCOMPATIBLE', 'Database cannot be migrated by this version');
+    const inconsistent = db.prepare(`SELECT m.id FROM memory_records AS m
+      LEFT JOIN memory_revisions AS r ON r.record_id = m.id AND r.revision = m.revision
+      WHERE r.record_id IS NULL OR json_type(m.content, '$') IS NOT 'text'
+        OR json_type(r.snapshot, '$.content') IS NOT 'text'
+        OR CAST(json_extract(m.content, '$') AS BLOB) != CAST(json_extract(r.snapshot, '$.content') AS BLOB)
+      LIMIT 1`).get();
+    if (inconsistent) throw new MemoryError('DATABASE_ERROR', 'Current record and revision content do not match');
+    db.exec(`${SUPPORT_TABLES} CREATE TEMP TABLE memory_migration_buffer (data BLOB NOT NULL)`);
+    const select = db.prepare('SELECT rowid, record_id, revision FROM memory_revisions WHERE rowid > ? ORDER BY rowid LIMIT 1');
+    const strip = db.prepare("UPDATE memory_revisions SET snapshot = json_remove(snapshot, '$.content') WHERE record_id = ? AND revision = ?");
+    let after = 0;
+    for (let row = select.get(after); row; row = select.get(after)) {
+      migrateLegacyBody(db, row.record_id, row.revision);
+      strip.run(row.record_id, row.revision);
+      after = row.rowid;
+    }
+    db.exec(`UPDATE memory_records SET content = '""'; DROP TABLE temp.memory_migration_buffer;
+      PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT`);
+    active = false;
+    return { database_path: actualPath, schema_version: SCHEMA_VERSION, migrated: true };
+  } catch (error) {
+    if (active) {
+      try { db.exec('ROLLBACK'); } catch { /* No transaction remains. */ }
+    }
+    throw databaseError(error);
+  } finally {
+    db.close();
+  }
+}
+
+function write(db, callback, receipt = null) {
   let active = false;
   try {
     db.exec('BEGIN IMMEDIATE');
     active = true;
     const version = db.prepare('PRAGMA user_version').get().user_version;
     if (version !== SCHEMA_VERSION) throw new MemoryError('SCHEMA_INCOMPATIBLE', 'Database schema changed');
-    const result = callback();
+    let result;
+    const prior = receipt && db.prepare('SELECT operation, fingerprint, result FROM write_receipts WHERE session_id = ? AND request_id = ?')
+      .get(receipt.sessionId, receipt.requestId);
+    if (prior) {
+      if (prior.operation !== receipt.operation || prior.fingerprint !== receipt.fingerprint) {
+        throw new MemoryError('REQUEST_ID_CONFLICT', 'Request ID was already used for a different operation');
+      }
+      result = JSON.parse(prior.result);
+    } else {
+      result = callback();
+      if (receipt) db.prepare(`INSERT INTO write_receipts (session_id, request_id, operation, fingerprint, result)
+        VALUES (?, ?, ?, ?, ?)`).run(receipt.sessionId, receipt.requestId, receipt.operation, receipt.fingerprint, JSON.stringify(result));
+    }
     db.exec('COMMIT');
     return result;
   } catch (error) {
@@ -266,9 +358,12 @@ function fromRow(row) {
 }
 
 function snapshot(db, record, author, operation) {
+  const state = { ...record };
+  delete state.content;
+  delete state.change_sequence;
   db.prepare(`INSERT INTO memory_revisions
     (record_id, revision, snapshot, author, changed_at, operation) VALUES (?, ?, ?, ?, ?, ?)`)
-    .run(record.id, record.revision, JSON.stringify(record), author, record.updated_at, operation);
+    .run(record.id, record.revision, JSON.stringify(state), author, record.updated_at, operation);
 }
 
 function owners(db, sessionId) {
@@ -364,18 +459,89 @@ function fingerprint(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-function page(items, limit, cursor, key) {
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().filter((key) => value[key] !== undefined)
+      .map((key) => [key, canonical(value[key])]));
+  }
+  return value;
+}
+
+function receiptFor(operation, input, sessionId) {
+  if (input.request_id === undefined) return null;
+  const requestId = metadataText(input.request_id, 'request_id', 128);
+  const args = { ...input, session_id: sessionId };
+  delete args.request_id;
+  return { operation, sessionId, requestId, fingerprint: fingerprint({ operation, args: canonical(args) }) };
+}
+
+function listState(items, identify) {
+  const hash = createHash('sha256');
+  for (const item of items) hash.update(JSON.stringify(identify(item))).update('\n');
+  return hash.digest('hex');
+}
+
+function page(items, limit, cursor, key, state) {
   let offset = 0;
   if (cursor !== undefined) {
     const decoded = decodeCursor(cursor);
     if (decoded.key !== key || !Number.isSafeInteger(decoded.offset) || decoded.offset < 0) invalid('cursor does not match this request');
+    if (decoded.state !== state) throw new MemoryError('PAGINATION_CHANGED', 'Visible results changed; restart the list');
     offset = decoded.offset;
   }
   const selected = items.slice(offset, offset + limit);
   return {
     items: selected,
-    next_cursor: offset + selected.length < items.length ? encodeCursor({ key, offset: offset + selected.length }) : null,
+    next_cursor: offset + selected.length < items.length ? encodeCursor({ key, state, offset: offset + selected.length }) : null,
   };
+}
+
+function fitsResult(db, result, maxBytes) {
+  const structured = { ...result, database_path: databasePaths.get(db) ?? '' };
+  const payload = { content: [{ type: 'text', text: JSON.stringify(structured) }], structuredContent: structured };
+  return Buffer.byteLength(JSON.stringify(payload), 'utf8') <= maxBytes;
+}
+
+function boundedPage(db, items, limit, cursor, key, state, maxBytes, mapItem, extra = {}) {
+  const requested = page(items, limit, cursor, key, state);
+  const start = cursor === undefined ? 0 : decodeCursor(cursor).offset;
+  const result = (selected, limited = false) => ({
+    ...extra,
+    items: selected,
+    next_cursor: start + selected.length < items.length ? encodeCursor({ key, state, offset: start + selected.length }) : null,
+    response_limited: limited,
+  });
+  const selected = [];
+  if (!fitsResult(db, result(selected), maxBytes)) throw new MemoryError('RESPONSE_LIMIT_TOO_SMALL', 'Response limit cannot fit list metadata');
+  let limited = false;
+  for (const item of requested.items) {
+    const mapped = mapItem(item);
+    const candidate = [...selected, mapped];
+    if (!fitsResult(db, result(candidate), maxBytes)) {
+      if (typeof mapped.excerpt === 'string') {
+        const characters = Array.from(mapped.excerpt);
+        const shortened = (length) => ({ ...mapped, excerpt: characters.slice(0, length).join(''), excerpt_truncated: true });
+        if (fitsResult(db, result([...selected, shortened(0)]), maxBytes)) {
+          let low = 0;
+          let high = characters.length;
+          while (low < high) {
+            const middle = Math.ceil((low + high) / 2);
+            if (fitsResult(db, result([...selected, shortened(middle)]), maxBytes)) low = middle;
+            else high = middle - 1;
+          }
+          selected.push(shortened(low));
+          limited = true;
+          break;
+        }
+      }
+      if (selected.length === 0) throw new MemoryError('RESPONSE_LIMIT_TOO_SMALL', 'Response limit cannot fit one list item');
+      limited = true;
+      break;
+    }
+    selected.push(candidate[candidate.length - 1]);
+  }
+  return result(selected, limited);
 }
 
 function textPage(value, offset, limit) {
@@ -416,8 +582,8 @@ function registerSession(db, input) {
 }
 
 function addMemories(db, input) {
-  object(input, 'arguments', ['directory', 'session_id', 'entries']);
-  const origin = directory(input.directory);
+  object(input, 'arguments', ['directory', 'session_id', 'entries', 'request_id']);
+  absolute(input.directory, 'directory');
   const sessionId = uuid(input.session_id, 'session_id');
   if (!Array.isArray(input.entries) || input.entries.length === 0 || input.entries.length > 100) {
     invalid('entries must contain between 1 and 100 records');
@@ -438,6 +604,7 @@ function addMemories(db, input) {
     };
   });
   return write(db, () => {
+    const origin = directory(input.directory);
     const insert = db.prepare(`INSERT INTO memory_records
       (id, directory, category, content, title, tags, visibility, owner_session_id, global,
        created_by, last_writer, created_at, updated_at, revision, deleted)
@@ -446,19 +613,20 @@ function addMemories(db, input) {
     for (const entry of entries) {
       const id = randomUUID();
       const now = new Date().toISOString();
-      insert.run(id, origin, entry.category, JSON.stringify(entry.content), entry.title, JSON.stringify(entry.tags),
+      insert.run(id, origin, entry.category, '""', entry.title, JSON.stringify(entry.tags),
         entry.visibility, entry.visibility === 'personal' ? sessionId : null, entry.global ? 1 : 0,
         sessionId, sessionId, now, now);
       const record = fromRow(db.prepare('SELECT * FROM memory_records WHERE id = ?').get(id));
       snapshot(db, record, sessionId, 'create');
+      writeBody(db, id, record.revision, entry.content);
       result.push(metadata(record));
     }
     return { items: result };
-  });
+  }, receiptFor('add_memories', input, sessionId));
 }
 
 function listMemories(db, input) {
-  object(input, 'arguments', ['directory', 'session_id', 'directory_scope', 'categories', 'tag', 'visibility', 'personal_owner', 'include_deleted', 'limit', 'cursor']);
+  object(input, 'arguments', ['directory', 'session_id', 'directory_scope', 'categories', 'tag', 'visibility', 'personal_owner', 'include_deleted', 'limit', 'cursor', 'max_response_bytes']);
   const requestedDirectory = directory(input.directory);
   const sessionId = uuid(input.session_id, 'session_id', false);
   const tag = input.tag === undefined ? null : text(input.tag, 'tag', 128);
@@ -477,6 +645,7 @@ function listMemories(db, input) {
   }
   const includeDeleted = boolean(input.include_deleted, 'include_deleted');
   const limit = positiveInteger(input.limit, 'limit', 25, 100);
+  const maxBytes = positiveInteger(input.max_response_bytes, 'max_response_bytes', 65536, 262144);
   const parentId = owners(db, sessionId)[1] ?? null;
   const records = visibleRecords(db, requestedDirectory, sessionId, scope, includeDeleted)
     .filter((record) => visibility === 'all' || record.visibility === visibility)
@@ -485,26 +654,27 @@ function listMemories(db, input) {
     .filter((record) => tag === null || record.tags.some((value) => value.toUpperCase() === tag.toUpperCase()))
     .sort((a, b) => b.change_sequence - a.change_sequence);
   const key = fingerprint({ requestedDirectory, sessionId, scope, categories, tag: tag?.toUpperCase() ?? null,
-    visibility, owner, includeDeleted, limit, order: 'revision_sequence_v1' });
-  const result = page(records, limit, input.cursor, key);
-  const body = tag === null ? db.prepare('SELECT content FROM memory_records WHERE id = ?') : null;
-  result.items = result.items.map((record) => ({
-    ...metadata(record),
-    ...(body ? { excerpt: textPage(JSON.parse(body.get(record.id).content), 0, 180).content } : {}),
-  }));
-  return { ...result, directory_scope: scope };
+    visibility, owner, includeDeleted, limit, maxBytes, order: 'revision_sequence_v3' });
+  const state = listState(records, (record) => [record.id, record.revision]);
+  return boundedPage(db, records, limit, input.cursor, key, state, maxBytes, (record) => {
+    if (tag !== null) return metadata(record);
+    const excerpt = readBody(db, record.id, record.revision, 0, null, 180);
+    return { ...metadata(record), excerpt: excerpt.content, excerpt_truncated: excerpt.position !== null };
+  }, { directory_scope: scope });
 }
 
 function readMemory(db, input) {
-  object(input, 'arguments', ['directory', 'session_id', 'record_id', 'revision', 'max_chars', 'cursor', 'include_deleted']);
+  object(input, 'arguments', ['directory', 'session_id', 'record_id', 'revision', 'max_chars', 'cursor', 'include_deleted', 'max_response_bytes']);
   const requestedDirectory = directory(input.directory, true);
   const sessionId = uuid(input.session_id, 'session_id', false);
   const recordId = uuid(input.record_id, 'record_id');
   const includeDeleted = boolean(input.include_deleted, 'include_deleted');
   const maxChars = positiveInteger(input.max_chars, 'max_chars', 4096, 32768);
+  const maxBytes = positiveInteger(input.max_response_bytes, 'max_response_bytes', 65536, 262144);
   const current = accessibleRecord(db, recordId, requestedDirectory, sessionId, includeDeleted);
   let revision = input.revision === undefined ? current.revision : positiveInteger(input.revision, 'revision', 1, Number.MAX_SAFE_INTEGER);
   let offset = 0;
+  let position = null;
   if (input.cursor !== undefined) {
     const decoded = decodeCursor(input.cursor);
     if (decoded.record_id !== recordId || !Number.isSafeInteger(decoded.revision) || decoded.revision < 1 ||
@@ -512,6 +682,11 @@ function readMemory(db, input) {
         (input.revision !== undefined && decoded.revision !== revision)) invalid('cursor does not match this record');
     revision = decoded.revision;
     offset = decoded.offset;
+    if (decoded.chunk_index !== undefined || decoded.unit_offset !== undefined) {
+      if (!Number.isSafeInteger(decoded.chunk_index) || decoded.chunk_index < 0 ||
+          !Number.isSafeInteger(decoded.unit_offset) || decoded.unit_offset < 0) invalid('cursor does not match this record');
+      position = { chunk_index: decoded.chunk_index, unit_offset: decoded.unit_offset };
+    }
   }
   const row = db.prepare('SELECT snapshot FROM memory_revisions WHERE record_id = ? AND revision = ?').get(recordId, revision);
   if (!row) throw new MemoryError('NOT_FOUND_OR_INACCESSIBLE', 'Record is missing or inaccessible');
@@ -519,17 +694,33 @@ function readMemory(db, input) {
   if (!canSee(record, owners(db, sessionId)) || !inScope(record, requestedDirectory, 'ancestors')) {
     throw new MemoryError('NOT_FOUND_OR_INACCESSIBLE', 'Record is missing or inaccessible');
   }
-  const page = textPage(record.content, offset, maxChars);
-  return {
-    ...metadata(record),
-    content: page.content,
-    next_cursor: page.truncated ? encodeCursor({ record_id: recordId, revision, offset: offset + page.length }) : null,
+  const result = (length, limited = false) => {
+    const page = readBody(db, recordId, revision, offset, position, length);
+    return {
+      ...metadata(record),
+      content: page.content,
+      next_cursor: page.position ? encodeCursor({ record_id: recordId, revision, offset: offset + page.length, ...page.position }) : null,
+      response_limited: limited,
+    };
   };
+  const full = result(maxChars);
+  if (fitsResult(db, full, maxBytes)) return full;
+  let low = 1;
+  let high = Array.from(full.content).length;
+  if (high === 0 || !fitsResult(db, result(low), maxBytes)) {
+    throw new MemoryError('RESPONSE_LIMIT_TOO_SMALL', 'Response limit cannot fit record metadata and one character');
+  }
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fitsResult(db, result(middle), maxBytes)) low = middle;
+    else high = middle - 1;
+  }
+  return result(low, true);
 }
 
 function updateMemory(db, input) {
-  object(input, 'arguments', ['directory', 'session_id', 'record_id', 'expected_revision', 'changes']);
-  const origin = directory(input.directory, true);
+  object(input, 'arguments', ['directory', 'session_id', 'record_id', 'expected_revision', 'changes', 'request_id']);
+  absolute(input.directory, 'directory');
   const sessionId = uuid(input.session_id, 'session_id');
   const recordId = uuid(input.record_id, 'record_id');
   const expected = positiveInteger(input.expected_revision, 'expected_revision', undefined, Number.MAX_SAFE_INTEGER);
@@ -541,44 +732,50 @@ function updateMemory(db, input) {
   const nextTags = 'tags' in changes ? tags(changes.tags) : null;
   if ('global' in changes) boolean(changes.global, 'global');
   return write(db, () => {
+    const origin = directory(input.directory, true);
     const record = editableRecord(db, recordId, origin, sessionId, expected);
     const global = 'global' in changes ? changes.global : record.global;
     const visibility = global ? 'shared' : record.visibility;
-    db.prepare(`UPDATE memory_records SET content = ?, title = ?, tags = ?, global = ?, visibility = ?,
+    db.prepare(`UPDATE memory_records SET title = ?, tags = ?, global = ?, visibility = ?,
       owner_session_id = ?, last_writer = ?, updated_at = ?, revision = revision + 1 WHERE id = ?`)
-      .run(JSON.stringify(changes.content ?? record.content), 'title' in changes ? changes.title : record.title,
+      .run('title' in changes ? changes.title : record.title,
         JSON.stringify(nextTags ?? record.tags), global ? 1 : 0, visibility,
         visibility === 'personal' ? record.owner_session_id : null, sessionId, new Date().toISOString(), recordId);
     const updated = fromRow(db.prepare('SELECT * FROM memory_records WHERE id = ?').get(recordId));
     snapshot(db, updated, sessionId, 'update');
+    if ('content' in changes) writeBody(db, recordId, updated.revision, changes.content);
+    else copyBody(db, recordId, record.revision, updated.revision);
     return metadata(updated);
-  });
+  }, receiptFor('update_memory', input, sessionId));
 }
 
 function deleteMemory(db, input) {
-  object(input, 'arguments', ['directory', 'session_id', 'record_id', 'expected_revision']);
-  const origin = directory(input.directory, true);
+  object(input, 'arguments', ['directory', 'session_id', 'record_id', 'expected_revision', 'request_id']);
+  absolute(input.directory, 'directory');
   const sessionId = uuid(input.session_id, 'session_id');
   const recordId = uuid(input.record_id, 'record_id');
   const expected = positiveInteger(input.expected_revision, 'expected_revision', undefined, Number.MAX_SAFE_INTEGER);
   if (expected === undefined) invalid('expected_revision is required');
   return write(db, () => {
-    editableRecord(db, recordId, origin, sessionId, expected);
+    const origin = directory(input.directory, true);
+    const record = editableRecord(db, recordId, origin, sessionId, expected);
     db.prepare('UPDATE memory_records SET deleted = 1, last_writer = ?, updated_at = ?, revision = revision + 1 WHERE id = ?')
       .run(sessionId, new Date().toISOString(), recordId);
     const updated = fromRow(db.prepare('SELECT * FROM memory_records WHERE id = ?').get(recordId));
     snapshot(db, updated, sessionId, 'delete');
+    copyBody(db, recordId, record.revision, updated.revision);
     return metadata(updated);
-  });
+  }, receiptFor('delete_memory', input, sessionId));
 }
 
 function listRevisions(db, input) {
-  object(input, 'arguments', ['directory', 'session_id', 'record_id', 'include_deleted', 'limit', 'cursor']);
+  object(input, 'arguments', ['directory', 'session_id', 'record_id', 'include_deleted', 'limit', 'cursor', 'max_response_bytes']);
   const requestedDirectory = directory(input.directory, true);
   const sessionId = uuid(input.session_id, 'session_id', false);
   const recordId = uuid(input.record_id, 'record_id');
   const includeDeleted = boolean(input.include_deleted, 'include_deleted');
   const limit = positiveInteger(input.limit, 'limit', 25, 100);
+  const maxBytes = positiveInteger(input.max_response_bytes, 'max_response_bytes', 65536, 262144);
   accessibleRecord(db, recordId, requestedDirectory, sessionId, includeDeleted);
   const permittedOwners = owners(db, sessionId);
   const revisions = db.prepare('SELECT revision, snapshot, author, changed_at, operation FROM memory_revisions WHERE record_id = ? ORDER BY revision DESC')
@@ -588,16 +785,18 @@ function listRevisions(db, input) {
       return canSee(record, permittedOwners) && inScope(record, requestedDirectory, 'ancestors');
     })
     .map(({ revision, author, changed_at, operation }) => ({ revision, author, changed_at, operation }));
-  const key = fingerprint({ requestedDirectory, sessionId, recordId, includeDeleted, limit });
-  return page(revisions, limit, input.cursor, key);
+  const key = fingerprint({ requestedDirectory, sessionId, recordId, includeDeleted, limit, maxBytes, order: 'revision_state_v2' });
+  const state = listState(revisions, (item) => item.revision);
+  return boundedPage(db, revisions, limit, input.cursor, key, state, maxBytes, (item) => item);
 }
 
 function getContext(db, input) {
-  object(input, 'arguments', ['directory', 'session_id', 'categories', 'max_items', 'max_content_chars', 'include_ancestors']);
+  object(input, 'arguments', ['directory', 'session_id', 'categories', 'max_items', 'max_content_chars', 'max_response_bytes', 'include_ancestors']);
   const requestedDirectory = directory(input.directory);
   const sessionId = uuid(input.session_id, 'session_id', false);
   const maxItems = positiveInteger(input.max_items, 'max_items', 25, 100);
   const maxChars = positiveInteger(input.max_content_chars, 'max_content_chars', 8000, 32768);
+  const maxBytes = positiveInteger(input.max_response_bytes, 'max_response_bytes', 65536, 262144);
   const includeAncestors = boolean(input.include_ancestors, 'include_ancestors', true);
   let categories = null;
   if (input.categories !== undefined) {
@@ -622,26 +821,47 @@ function getContext(db, input) {
       (rank(a) === 2 || rank(a) === 3 ? b.change_sequence - a.change_sequence : a.sequence - b.sequence));
   const items = [];
   let remaining = maxChars;
-  const body = db.prepare('SELECT content FROM memory_records WHERE id = ?');
+  let responseLimited = false;
+  const result = (candidate, limited = false) => ({
+    items: candidate,
+    omitted_count: records.length - candidate.length,
+    personal_context_available: sessionId !== null,
+    response_limited: limited,
+  });
+  const fits = (candidate) => fitsResult(db, result(candidate), maxBytes);
+  if (!fits(items)) throw new MemoryError('RESPONSE_LIMIT_TOO_SMALL', 'Response limit cannot fit context metadata');
   for (const record of records) {
     if (items.length >= maxItems || remaining === 0) break;
     const shownTitle = textPage(record.title ?? '', 0, remaining);
-    remaining -= shownTitle.length;
-    const shownContent = textPage(JSON.parse(body.get(record.id).content), 0, remaining);
-    remaining -= shownContent.length;
-    items.push({
+    const shownContent = readBody(db, record.id, record.revision, 0, null, remaining - shownTitle.length);
+    const titleChars = Array.from(shownTitle.content);
+    const bodyChars = Array.from(shownContent.content);
+    const item = (titleCount, bodyCount) => ({
       ...metadata(record),
-      title: record.title === null ? null : shownTitle.content,
-      title_truncated: shownTitle.truncated,
-      content: shownContent.content,
-      truncated: shownContent.truncated,
+      title: record.title === null ? null : titleChars.slice(0, titleCount).join(''),
+      title_truncated: shownTitle.truncated || titleCount < titleChars.length,
+      content: bodyChars.slice(0, bodyCount).join(''),
+      truncated: shownContent.position !== null || bodyCount < bodyChars.length,
     });
+    const canFit = (titleCount, bodyCount) => fits([...items, item(titleCount, bodyCount)]);
+    if (!canFit(0, 0)) { responseLimited = true; break; }
+    const prefix = (length, test) => {
+      let low = 0;
+      let high = length;
+      while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        if (test(middle)) low = middle;
+        else high = middle - 1;
+      }
+      return low;
+    };
+    const titleCount = prefix(titleChars.length, (count) => canFit(count, 0));
+    const bodyCount = titleCount === titleChars.length ? prefix(bodyChars.length, (count) => canFit(titleCount, count)) : 0;
+    items.push(item(titleCount, bodyCount));
+    remaining -= titleCount + bodyCount;
+    if (titleCount < titleChars.length || bodyCount < bodyChars.length) { responseLimited = true; break; }
   }
-  return {
-    items,
-    omitted_count: records.length - items.length,
-    personal_context_available: sessionId !== null,
-  };
+  return result(items, responseLimited);
 }
 
 export function runOperation(db, operation, input) {
