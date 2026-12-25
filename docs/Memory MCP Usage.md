@@ -17,10 +17,16 @@ Register `node /absolute/path/to/memory_mcp/src/server.js` with each MCP client 
 
 ### Encrypted Secrets
 
-Items of the kind `secret` are encrypted with a key taken from the environment variable `MEMORY_KEY`. Without it they cannot be opened or saved, and everything else keeps working. Generate a key once, keep a copy in a password manager, and set it where the MCP clients start:
+Items of the kind `secret` are encrypted with a key taken from the environment variable `MEMORY_KEY`. Without it they cannot be opened or saved, and everything else keeps working. On this computer the key is in the login keychain, and `~/.zshrc` loads it from there, so it is not written in any file:
 
 ```sh
-export MEMORY_KEY="$(openssl rand -hex 24)"   # generate once, then store the value, not this line
+export MEMORY_KEY="$(security find-generic-password -s memoria-maxima-mcp -w 2>/dev/null)"
+```
+
+This copies it to the clipboard without showing it, to keep a second copy in a password manager:
+
+```sh
+security find-generic-password -s memoria-maxima-mcp -w | pbcopy
 ```
 
 - Losing the key loses the secrets. Nothing can recover them.
@@ -30,7 +36,7 @@ export MEMORY_KEY="$(openssl rand -hex 24)"   # generate once, then store the va
 
 ### Loading Memory Again After Compaction
 
-Claude Code can run a command after each compaction and add its output to the new context. This entry in `~/.claude/settings.json` loads the rules, goals and newest items:
+This is optional. The tool descriptions tell agents to call `start` again after a compaction, and in the tests below they always did. A hook makes the reload certain and saves that call: Claude Code runs a command after each compaction and adds its output to the new context. This entry in `~/.claude/settings.json` loads the rules, goals and newest items:
 
 ```json
 {
@@ -41,7 +47,8 @@ Claude Code can run a command after each compaction and add its output to the ne
         "hooks": [
           {
             "type": "command",
-            "command": "/absolute/path/to/node --no-warnings /absolute/path/to/memory_mcp/src/cli.js hook"
+            "command": "/absolute/path/to/node --no-warnings /absolute/path/to/memory_mcp/src/cli.js hook",
+            "timeout": 10
           }
         ]
       }
@@ -52,7 +59,15 @@ Claude Code can run a command after each compaction and add its output to the ne
 
 If the file already has a `hooks` section, add `SessionStart` to it. Other session starts need no hook, because the tool descriptions already make agents call `start` first.
 
-This was tested on 2026-12-25 with Claude Code 2.1.358 and Sonnet, with the built-in memory off. A rule saved by another session just before `/compact` was known afterwards without any tool call. Only the manual command in a short session was tested, not an automatic compaction in a long one.
+Keep the `timeout`. Without it, a hook that hangs can hold up the session for ten minutes.
+
+Tested on 2026-12-25 with Claude Code 2.1.358 and Sonnet, with the built-in memory off:
+
+- Four sessions read eight long files and were compacted automatically three times each, in the middle of the task. All four reported all eight results correctly in the required format, and knew a rule that another session had saved meanwhile.
+- With the hook, memory was loaded after all six compactions, in under 0.1 seconds each. Without it, the agents called `start` themselves after all six.
+- With a missing database, a damaged database, and a command that never ended, the session went on normally. The last one was stopped after the 10 seconds. The hook only reads; it changes nothing in memory.
+
+The window was made small for this, so each compaction happened at about 35,000 tokens. Much longer sessions and other models were not tested.
 
 ## The Seven Tools
 
@@ -111,14 +126,14 @@ The two compete. In trials on 2026-12-25, Fable saved project facts in the built
 Compaction does not depend on the built-in memory. Claude Code replaces the conversation with a summary whether it is on or off. The difference is what comes back afterwards:
 
 - On: the first 200 lines or 25 KB of the project's `MEMORY.md` index are loaded at session start and again after compaction.
-- Off: those notes are neither written nor loaded. The hook above loads this server's memory instead.
+- Off: those notes are neither written nor loaded. Agents reload this server's memory with `start`, or the hook above does it.
 - Either way: the summary, the system prompt, and the project's root `CLAUDE.md` remain available.
 
 Four test sessions were compacted, with Fable and Sonnet, each with the built-in memory on and off. All four summaries were made, at about the same length for each model, and every follow-up question was answered correctly. The sessions held only 34,000 to 39,000 tokens, so this does not show what a much longer session loses.
 
 ### Switching Safely
 
-Keep the built-in memory on until the hook has proved itself in real work. Then, in this order:
+Keep the built-in memory on until this server has proved itself in real work. Then, in this order:
 
 1. Run `memory-cli import claude` again, to bring over notes written since the last import.
 2. Turn the built-in memory off for one project with `"autoMemoryEnabled": false` in that project's Claude Code settings, and work through at least one long session with a compaction.

@@ -114,5 +114,5 @@ The text of a `secret` is encrypted with AES-256-GCM. The key is derived with sc
 - At most eight processes were tested writing at once.
 - Moving or renaming a project folder leaves its items at the old path.
 - Backups are made only on request.
-- Compaction was tested with short sessions and the manual command only.
+- Automatic compaction was tested with Sonnet and an artificially small window of about 35,000 tokens, not with much longer sessions or other models.
 - Version 1 databases can no longer be upgraded. None is left on this computer.
