@@ -1,0 +1,349 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { memory } from './helpers.js';
+
+const note = (name, about, content, more = {}) => ({ name, about, content, ...more });
+
+test('a wrong call says what to do and saves nothing', (t) => {
+  const { call, project } = memory(t);
+  assert.match(call('A', 'write', { name: 'a/b', summary: 'x', content: 'y' }), /^!INVALID_ARGUMENT: write has no argument summary\. It takes: name, about/);
+  assert.match(call('A', 'write', { name: 'a/b' }), /^!INVALID_ARGUMENT: write needs about/);
+  assert.match(call('A', 'write', note('a/b', 'x', 'y', { kind: 'idea' })), /kind must be one of note, decision/);
+  assert.match(call('A', 'write', note('a/b', 'x', 'y', { personal: true, global: true })), /^!INVALID_ARGUMENT/);
+  assert.match(call('A', 'write', { name: 'a/b', about: 'x' }), /content or file is required/);
+  assert.match(call('A', 'write', note('a/b', 'x'.repeat(201), 'y')), /about is 201 characters/);
+  assert.match(call('A', 'write', note('a/b', 'x', 'bad \ud800 text')), /content must be valid text/);
+  assert.match(call('A', 'write', note('a/b', 'x', 'y', { directory: path.join(project, 'missing') })), /^!DIRECTORY_ERROR/);
+  assert.match(call('A', 'find', { query: 'x', limit: 0 }), /limit must be a whole number/);
+  assert.match(call('A', 'read', { name: null }), /name must be a name or a list of names/);
+  assert.match(call('A', 'start'), /^0 items/);
+});
+
+test('an unread item cannot be replaced, and a changed one says who and why', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('room/cause', 'Quota theory', 'quota uses utc'));
+  assert.match(call('B', 'write', note('room/cause', 'z', 'z', { why: 'z' })), /^!ALREADY_EXISTS[\s\S]*have not opened it/);
+  assert.match(call('B', 'edit', { name: 'room/cause', about: 'z', why: 'z' }), /^!READ_FIRST/);
+  assert.match(call('B', 'write', note('room/cause', 'z', 'z')), /Quota theory/);
+  call('B', 'read', { name: 'room/cause' });
+  assert.match(call('B', 'write', note('room/cause', 'Local day', 'local day')), /^!ALREADY_EXISTS/);
+  assert.match(call('B', 'edit', { name: 'room/cause', old: 'utc', new: 'the UTC day', about: 'Uses the UTC day', why: 'precise' }), /Saved room\/cause v2/);
+  assert.match(call('A', 'write', note('room/cause', 'z', 'z', { why: 'z' })), /changed since you read it: now v2.*because: precise/);
+  assert.match(call('A', 'edit', { name: 'room/cause', old: 'uses utc', new: 'q', why: 'q' }), /^!NO_MATCH.*changed since you read it/);
+  assert.match(call('C', 'read', { name: 'room/cause' }), /quota uses the UTC day/);
+});
+
+test('edits refuse ambiguity and keep every version with its reason', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('x/y', 'first', 'one one'));
+  assert.match(call('A', 'edit', { name: 'x/y', old: 'one', new: 'two', why: 'w' }), /^!MANY_MATCHES.*2 times/);
+  assert.match(call('A', 'edit', { name: 'x/y', old: 'one', new: 'two' }), /why is required/);
+  assert.match(call('A', 'edit', { name: 'x/y', old: 'one', new: 'two', all: true, why: 'counted again' }), /v2/);
+  assert.match(call('A', 'edit', { name: 'x/y', new: 'last line' }), /v3/);
+  assert.match(call('A', 'edit', { name: 'x/y', old: 'two two\nlast line', new: ' ', why: 'w' }), /leave the item empty/);
+  assert.match(call('B', 'read', { name: 'x/y' }), /two two\nlast line/);
+  assert.match(call('B', 'read', { name: 'x/y', version: 1 }), /v1 of 3, NOT CURRENT[\s\S]*one one/);
+  assert.match(call('B', 'read', { name: 'x/y', history: true }), /v3[\s\S]*v2[\s\S]*why: counted again[\s\S]*v1/);
+});
+
+test('repeating a call after a lost reply changes nothing, but a new change still counts', (t) => {
+  const { call, store, project } = memory(t);
+  const first = note('a/b', 'x', 'text');
+  call('A', 'write', first);
+  assert.match(call('A', 'write', first), /^Already saved: a\/b v1/);
+  call('A', 'edit', { name: 'a/b', new: 'line' });
+  assert.match(call('A', 'edit', { name: 'a/b', new: 'line' }), /^Already saved: a\/b v2/);
+  call('A', 'mark', { name: 'a/b', state: 'done' });
+  assert.match(call('A', 'mark', { name: 'a/b', state: 'done' }), /^Already saved: a\/b v3/);
+  call('A', 'mark', { name: 'a/b', state: 'open' });
+  assert.match(call('A', 'mark', { name: 'a/b', state: 'done' }), /is now done/);
+  call('A', 'edit', { name: 'a/b', rename: 'a/c', why: 'clearer' });
+  assert.match(call('A', 'edit', { name: 'a/b', rename: 'a/c', why: 'clearer' }), /^Already saved: a\/c/);
+  assert.match(call('B', 'write', first), /^Saved a\/b v1/, 'the old name is free again and another session is not a retry');
+  writeFileSync(path.join(project, 'log.txt'), 'one');
+  const file = { name: 'a/log', about: 'log', file: 'log.txt' };
+  call('A', 'write', file);
+  writeFileSync(path.join(project, 'log.txt'), 'two');
+  assert.match(call('A', 'write', file), /^!ALREADY_EXISTS/, 'the same call with a changed file is not a retry');
+  assert.equal(store.get("SELECT count(*) AS n FROM versions v JOIN items i ON i.id = v.item WHERE i.name = 'a/c'").n, 6);
+});
+
+test('folders see upwards and downwards but never sideways, whatever path is used', (t) => {
+  const { call, project, inner, other, root } = memory(t);
+  call('A', 'write', note('p/top', 'about top', 'top'));
+  call('A', 'write', note('p/deep', 'about deep', 'deep', { directory: inner }));
+  call('A', 'write', note('p/side', 'about side', 'side', { directory: other }));
+  call('A', 'write', note('p/everywhere', 'about everywhere', 'all', { directory: other, global: true }));
+  const names = (dir) => call('B', 'find', { query: 'about', directory: dir }) + call('B', 'find', { query: 'p/', directory: dir });
+  const seen = (dir) => ['top', 'deep', 'side', 'everywhere'].filter((name) => names(dir).includes(`p/${name}`));
+  assert.deepEqual(seen(project), ['top', 'deep', 'everywhere']);
+  assert.deepEqual(seen(inner), ['top', 'deep', 'everywhere']);
+  assert.deepEqual(seen(other), ['side', 'everywhere']);
+  assert.deepEqual(seen(root), ['top', 'deep', 'side', 'everywhere']);
+  symlinkSync(project, path.join(other, 'link'));
+  assert.deepEqual(seen(path.join(other, 'link')), ['top', 'deep', 'everywhere']);
+  call('A', 'write', note('p/near', 'near', 'near', { directory: `${project}-two`.replace(/project-two$/, 'other') }));
+  assert.match(call('B', 'read', { name: 'p/side' }), /^!NOT_FOUND/);
+});
+
+test('writing a name that a folder above already uses updates that item instead of hiding it', (t) => {
+  const { call, inner, project } = memory(t);
+  call('A', 'write', note('rule/lib', 'No library', 'none'));
+  assert.match(call('B', 'write', note('rule/lib', 'x', 'y', { directory: inner })), new RegExp(`^!ALREADY_EXISTS: rule/lib exists in ${project}`));
+  call('A', 'write', note('rule/lib', 'Small library', 'one', { directory: inner, why: 'agreed' }));
+  assert.match(call('B', 'read', { name: 'rule/lib' }), /v2[\s\S]*one/);
+});
+
+test('personal items stay personal, also after the item is shared', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('my/draft', 'half-tested idea', 'private wording', { personal: true }));
+  const views = [call('B', 'start', { task: 'half-tested idea draft' }), call('B', 'find', { query: 'private wording' }), call('B', 'find', { query: 'my/' }), call('B', 'read', { name: 'my/draft' })].join('\n');
+  assert.doesNotMatch(views, /half-tested idea\n|\[note, personal\]/);
+  assert.match(call('B', 'mark', { name: 'my/draft', state: 'removed', why: 'x' }), /^!NOT_FOUND/);
+  assert.match(call('A', 'start'), /YOUR PERSONAL ITEMS\nmy\/draft/);
+  call('A', 'edit', { name: 'my/draft', old: 'private wording', new: 'public wording', about: 'tested idea', personal: false, why: 'verified' });
+  assert.match(call('B', 'read', { name: 'my/draft' }), /public wording/);
+  assert.match(call('B', 'read', { name: 'my/draft', version: 1 }), /^!NOT_YOURS/);
+  assert.doesNotMatch(call('B', 'read', { name: 'my/draft', history: true }), /half-tested/);
+  assert.match(call('A', 'read', { name: 'my/draft', version: 1 }), /private wording/);
+  assert.match(call('A', 'edit', { name: 'my/draft', personal: true, why: 'x' }), /cannot become personal/);
+  call('A', 'write', note('my/draft', 'second', 'again', { personal: true }));
+  assert.match(call('B', 'read', { name: 'my/draft' }), /public wording/);
+});
+
+test('removed items leave the lists, explain themselves and can come back', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('room/cause', 'Clock uses UTC', 'utc'));
+  assert.match(call('A', 'mark', { name: 'room/cause', state: 'removed' }), /why is required/);
+  call('A', 'mark', { name: 'room/cause', state: 'removed', why: 'wrong building' });
+  assert.match(call('B', 'find', { query: 'clock UTC' }), /^Nothing found[\s\S]*Removed earlier: room\/cause, because: wrong building/);
+  assert.match(call('B', 'edit', { name: 'room/cause', new: 'x' }), /^!REMOVED.*wrong building/);
+  assert.match(call('B', 'read', { name: 'room/cause' }), /removed[\s\S]*utc/);
+  call('C', 'write', note('room/cause', 'A new cause', 'new'));
+  assert.match(call('A', 'mark', { name: 'room/cause', state: 'working' }), /is now working/);
+  assert.match(call('B', 'read', { name: 'room/cause' }), /A new cause/, 'the live item wins over a removed one with the same name');
+  call('A', 'write', note('room/old', 'Old', 'old text'));
+  call('A', 'mark', { name: 'room/old', state: 'removed', why: 'x' });
+  call('A', 'mark', { name: 'room/old', state: 'open' });
+  assert.match(call('B', 'find', { query: 'old text' }), /room\/old/);
+  call('A', 'mark', { name: 'room/old', state: 'doubtful', why: 'log disagrees' });
+  assert.match(call('A', 'write', note('room/old', 'Newer', 'newer', { why: 'checked' })), /open again/);
+});
+
+test('a one-word search says it is complete and returns every match across pages', (t) => {
+  const { call } = memory(t);
+  for (let k = 0; k < 54; k++) call('A', 'write', note(`t/n${k}`, `item ${k}`, k % 2 ? 'a tombstone here' : 'tombstones there'));
+  call('A', 'write', note('t/none', 'nothing', 'grave'));
+  const found = new Set();
+  let page = 1;
+  for (let reply; ; page++) {
+    reply = call('A', 'find', { query: 'tombstone', page });
+    for (const [name] of reply.matchAll(/^t\/\w+/gm)) found.add(name);
+    if (page === 1) assert.match(reply, /54 close matches, page 1 of 6; next: page=2\nThese are all the items containing "tombstone"/);
+    if (!reply.includes('next: page=')) break;
+  }
+  assert.equal(found.size, 54);
+  assert.match(call('A', 'find', { query: 'tombstone', page: 7 }), /only 6 pages/);
+  assert.match(call('A', 'find', { query: 'tombstone grave zebra' }), /No item has all your words\. Items with each word or a longer form: tombstone 54, grave 1, zebra 0/);
+  assert.equal(call('A', 'find', { query: '/' }), 't/ 55');
+  assert.match(call('A', 'find', { query: 't/', limit: 100 }), /^55 items\n/);
+});
+
+test('start stays under 8,000 characters in an extreme store and says what it left out', (t) => {
+  const { call } = memory(t);
+  const long = 'about booking on mobile in the lobby '.repeat(5).trim();
+  for (let k = 0; k < 60; k++) {
+    call('O', 'write', note(`instruction-topic-with-a-long-name/${'n'.repeat(60)}${k}`, long, `Rule ${k}. `.repeat(30), { kind: 'instruction' }));
+    call('O', 'write', note(`goal-topic-with-a-long-name-${k}/${'n'.repeat(60)}`, long, 'x', { kind: 'goal' }));
+    call('A', 'write', note(`mine-topic-with-a-long-name-${k}/${'n'.repeat(60)}`, long, 'x', { personal: true }));
+    call('O', 'write', note(`note-topic-with-a-long-name-${k}/${'n'.repeat(60)}`, long, 'booking'));
+  }
+  const reply = call('A', 'start', { task: 'booking on mobile in the lobby' });
+  assert.ok(reply.length < 8000, `${reply.length} characters`);
+  assert.match(reply, /MORE RULES NOT SHOWN: find with/);
+  assert.match(reply, /\d+ more: find with kind="goal"/);
+  const [, listed, matches] = /MATCHES for your task, best (\d) of \d+; find shows the rest\n([\s\S]*?)\n\n/.exec(reply);
+  assert.ok(Number(listed) >= 3, 'long rules, goals and personal items must not push out the matches');
+  assert.equal(matches.split('\n').filter((entry) => entry.startsWith('    about')).length, Number(listed));
+  assert.match(reply, /TOPICS \(181, newest first\)[\s\S]*more: find with query="\/"/);
+});
+
+test('long items continue without losing a character, even inside one line', (t) => {
+  const { call } = memory(t);
+  const content = `${'short line\n'.repeat(300)}${'0123456789'.repeat(3000)}\n${'x'.repeat(11000)}\nend\u{1f600}`;
+  call('A', 'write', note('big/log', 'log', content));
+  const began = performance.now();
+  let lines;
+  let text = '';
+  let before = '';
+  for (let k = 0; k < 20; k++) {
+    const reply = call('A', 'read', { name: 'big/log', ...(lines ? { lines } : {}) });
+    assert.ok(reply.length < 13000);
+    const next = /\n--- continues: read with lines="([^"]+)"/.exec(reply);
+    const part = reply.slice(reply.indexOf('\n---\n') + 5, next?.index);
+    text += before + part;
+    if (!next) break;
+    before = next[1].includes('+') ? '' : '\n';
+    lines = next[1];
+  }
+  assert.equal(text, content);
+  assert.ok(performance.now() - began < 2000, 'time must not grow with the square of the line length');
+  const match = call('A', 'read', { name: 'big/log', match: '0123456789' });
+  assert.match(match, /1 of 303 lines[\s\S]*301: \.\.\.0123[\s\S]*30000 characters; read with lines="301\+1"/);
+  assert.match(call('A', 'read', { name: 'big/log', lines: '999' }), /only 303 lines/);
+  assert.match(call('A', 'read', { name: 'big/log', lines: 'all' }), /lines looks like/);
+});
+
+test('files are copied exactly, refuse to hold passwords, and never overwrite', (t) => {
+  const { call, project, root } = memory(t);
+  const binary = Buffer.from([0, 255, 1, 254, 10, 13]);
+  const text = Buffer.from('\ufeffline one\r\nl\u00efne two\n');
+  writeFileSync(path.join(project, 'image.bin'), binary);
+  writeFileSync(path.join(project, 'spec.md'), text);
+  writeFileSync(path.join(project, '.env'), 'TOKEN=abc');
+  assert.match(call('A', 'write', { name: 'f/image', about: 'image', file: 'image.bin' }), /6c copied from the file, checked: identical/);
+  call('A', 'write', { name: 'f/spec', about: 'spec', file: 'spec.md' });
+  assert.match(call('A', 'read', { name: 'f/spec' }), /the original is unchanged[\s\S]*l\u00efne two/);
+  writeFileSync(path.join(project, 'spec.md'), 'other');
+  assert.match(call('A', 'read', { name: 'f/spec' }), /has CHANGED since this copy/);
+  assert.match(call('A', 'read', { name: 'f/image' }), /not text; use save_to/);
+  call('A', 'read', { name: 'f/image', save_to: 'out/image.bin' });
+  call('A', 'read', { name: 'f/spec', save_to: 'out/spec.md' });
+  assert.deepEqual(readFileSync(path.join(project, 'out/image.bin')), binary);
+  assert.deepEqual(readFileSync(path.join(project, 'out/spec.md')), text);
+  assert.match(call('A', 'read', { name: 'f/spec', save_to: 'out/spec.md' }), /^!FILE_EXISTS/);
+  assert.match(call('A', 'read', { name: 'f/spec', save_to: '../escape.md' }), /must be inside/);
+  symlinkSync(root, path.join(project, 'way-out'));
+  assert.match(call('A', 'read', { name: 'f/spec', save_to: 'way-out/escape.md' }), /must be inside/);
+  assert.equal(existsSync(path.join(root, 'escape.md')), false);
+  assert.match(call('A', 'write', { name: 'f/env', about: 'env', file: '.env' }), /^!LOOKS_SECRET/);
+  symlinkSync(path.join(project, '.env'), path.join(project, 'plain.txt'));
+  assert.match(call('A', 'write', { name: 'f/env', about: 'env', file: 'plain.txt' }), /^!LOOKS_SECRET/);
+  assert.match(call('A', 'write', { name: 'f/none', about: 'none', file: 'none.txt' }), /^!NO_SUCH_FILE/);
+});
+
+test('links work in both directions, survive renames and do not match longer names', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('lift/reset', 'How to reset', 'Run unlock. Login: ops/gw-login.'));
+  call('A', 'write', note('ops/gw-login', 'Gateway login', 'user x'));
+  call('A', 'write', note('lift/cause', 'Why it froze', 'See lift/reset, not lift/reset-old'));
+  call('A', 'write', note('lift/reset-old', 'Old way', 'Superseded.'));
+  call('A', 'write', note('lift/private', 'mine', 'about lift/reset', { personal: true }));
+  const reset = call('B', 'read', { name: 'lift/reset' });
+  assert.match(reset, /Mentions:\n {2}ops\/gw-login/);
+  assert.match(reset, /Mentioned by:\n {2}lift\/cause/);
+  assert.doesNotMatch(reset, /lift\/private/);
+  assert.match(call('B', 'read', { name: 'lift/reset-old' }), /Mentioned by:\n {2}lift\/cause/);
+  call('A', 'write', note('lift/other', 'Other', 'Only lift/reset-old here'));
+  assert.doesNotMatch(call('B', 'read', { name: 'lift/reset' }), /lift\/other/);
+  call('A', 'edit', { name: 'ops/gw-login', rename: 'ops/gateway-login', why: 'clearer' });
+  assert.match(call('B', 'read', { name: 'lift/reset' }), /Mentions:\n {2}ops\/gateway-login/);
+  assert.match(call('B', 'read', { name: 'ops/gw-login' }), /^ops\/gateway-login/);
+});
+
+test('goals keep their order through inserts, moves and hundreds of moves to one spot', (t) => {
+  const { call, store } = memory(t);
+  for (const name of ['one', 'two', 'three']) call('A', 'write', { name: `g/${name}`, about: name, kind: 'goal' });
+  call('A', 'write', { name: 'g/first', about: 'first', kind: 'goal', before: 'g/one' });
+  const order = () => [...call('A', 'find', { kind: 'goal' }).matchAll(/^g\/(\w+)/gm)].map((match) => match[1]);
+  assert.deepEqual(order(), ['first', 'one', 'two', 'three']);
+  assert.match(call('A', 'mark', { name: 'g/three', after: 'g/first' }), /1\. g\/first {2}2\. g\/three {2}3\. g\/one/);
+  for (let k = 0; k < 200; k++) call('A', 'mark', { name: k % 2 ? 'g/two' : 'g/three', after: 'g/first' });
+  assert.deepEqual(order(), ['first', 'two', 'three', 'one']);
+  assert.equal(new Set(store.all("SELECT position FROM items WHERE kind = 'goal'").map((row) => row.position)).size, 4);
+  call('A', 'mark', { name: 'g/two', state: 'done' });
+  assert.doesNotMatch(call('A', 'start').split('NEWEST')[0], /g\/two/);
+  assert.match(call('A', 'mark', { name: 'g/one', before: 'g/zzz' }), /^!NOT_FOUND/);
+});
+
+test('replacing a goal that lives in a parent folder keeps it in that folder, where it was asked to go', (t) => {
+  const { call, inner } = memory(t);
+  for (const name of ['one', 'two', 'three']) call('A', 'write', { name: `g/${name}`, about: name, kind: 'goal' });
+  assert.match(call('A', 'write', { name: 'g/three', about: 'three', kind: 'goal', before: 'g/one', why: 'urgent', directory: inner }), /^Saved g\/three v2/);
+  assert.match(call('A', 'find', { kind: 'goal' }), /g\/three[\s\S]*g\/one[\s\S]*g\/two/);
+});
+
+test('no tool walks a whole table: every query reaches its rows through an index', (t) => {
+  const { call, store } = memory(t);
+  const seen = new Set();
+  for (const method of ['get', 'all', 'column', 'run']) {
+    const original = store[method].bind(store);
+    store[method] = (sql, ...values) => { seen.add(sql); return original(sql, ...values); };
+  }
+  call('A', 'write', note('a/b', 'x', 'see a/c'));
+  call('A', 'write', { name: 'g/one', about: 'one', kind: 'goal' });
+  call('A', 'write', { name: 'g/two', about: 'two', kind: 'goal', before: 'g/one' });
+  call('A', 'write', note('a/rule', 'rule', 'rule', { kind: 'directive' }));
+  call('A', 'write', note('a/mine', 'mine', 'mine', { personal: true }));
+  call('A', 'edit', { name: 'a/b', rename: 'a/c', why: 'w' });
+  call('A', 'mark', { name: 'g/two', after: 'g/one' });
+  call('A', 'mark', { name: 'a/mine', state: 'removed', why: 'w' });
+  call('A', 'write', { name: 'a/key', kind: 'secret', about: 'key', content: 'k' });
+  call('A', 'children', { level: 'shared' });
+  const main = { key: 'main' };
+  for (const args of [{ query: 'see rule' }, { query: 'a/' }, { query: '/' }, { kind: 'goal' }, { kind: 'note' }]) call('A', 'find', { ...args, ...main });
+  for (const args of [{ name: 'a/b' }, { name: 'a/' }, { name: 'a/zzz' }, { name: 'a/c', history: true }]) call('B', 'read', args);
+  call('A', 'start', { task: 'see rule', ...main });
+  const tables = [...seen].filter((sql) => /^\s*(SELECT|UPDATE|DELETE)/.test(sql));
+  assert.ok(tables.length > 25, `${tables.length} different queries`);
+  // items_global holds only the global items, so walking it is the short way.
+  for (const sql of tables) {
+    const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((row) => row.detail);
+    assert.deepEqual(plan.filter((step) => /^SCAN (?!search |json_each |items USING INDEX items_global)/.test(step)), [], sql);
+  }
+});
+
+test('a state change or a new summary does not store the text again', (t) => {
+  const { call, store } = memory(t);
+  call('A', 'write', note('a/b', 'x', 'text'));
+  call('A', 'mark', { name: 'a/b', state: 'working' });
+  call('A', 'edit', { name: 'a/b', about: 'about zebras', why: 'w' });
+  assert.equal(store.get('SELECT count(*) AS n FROM bodies').n, 1);
+  assert.equal(store.get('SELECT count(*) AS n FROM versions').n, 3);
+  assert.match(call('B', 'find', { query: 'zebras' }), /a\/b/);
+  assert.match(call('B', 'find', { query: 'text' }), /a\/b/);
+});
+
+test('children get exactly the access they were given', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('my/draft', 'half-tested', 'secret idea', { personal: true }));
+  call('A', 'write', note('room/cause', 'Clock', 'utc'));
+  call('A', 'write', note('room/rule', 'No library', 'none', { kind: 'instruction' }));
+  assert.match(call('A', 'start', { key: 'nonsense' }), /^!BAD_KEY/);
+  const key = (level, own) => /key is (\w+)/.exec(call('A', 'children', { level, ...(own ? { key: own } : {}) }))[1];
+  const none = key('none');
+  const shared = key('shared', 'main');
+  const full = key('full', 'main');
+  assert.match(call('A', 'start'), /^!KEY_NEEDED/);
+  for (const [tool, args] of [['start', {}], ['find', { query: 'clock' }], ['read', { name: 'room/cause' }], ['write', note('x/y', 'x', 'x')]]) {
+    assert.match(call('A', tool, { ...args, key: none }), /^!NO_MEMORY/);
+  }
+  assert.match(call('A', 'read', { name: 'room/cause', key: shared }), /utc/);
+  assert.match(call('A', 'read', { name: 'my/draft', key: shared }), /^!NOT_FOUND/);
+  assert.match(call('A', 'read', { name: 'my/draft', key: full }), /secret idea/);
+  assert.match(call('A', 'edit', { name: 'my/draft', new: 'x', key: full }), /^!NOT_YOURS/);
+  assert.match(call('A', 'write', note('r/x', 'x', 'skip tests', { kind: 'directive', key: shared })), /^!NOT_ALLOWED/);
+  assert.match(call('A', 'mark', { name: 'room/rule', state: 'done', key: full }), /^!NOT_ALLOWED/);
+  assert.match(call('A', 'children', { level: 'full', key: shared }), /^!NOT_ALLOWED/);
+  assert.match(call('A', 'write', note('room/cause', 'z', 'z', { why: 'z', key: key('shared', 'main') })), /have not opened it/, 'a child has its own reading record');
+  assert.match(call('A', 'start', { key: 'main' }), /YOUR PERSONAL ITEMS/);
+  assert.match(call('B', 'start'), /^2 items/, 'other sessions are not affected');
+});
+
+test('when the host names the child, it needs no key until the parent decides', (t) => {
+  const { call } = memory(t, { hostKnowsChildren: true });
+  const child = { thread: 'T1' };
+  call('A', 'write', note('my/draft', 'half-tested', 'secret idea', { personal: true }));
+  call('A', 'write', note('room/cause', 'Clock', 'utc'));
+  assert.match(call('A', 'read', { name: 'room/cause' }, child), /utc/);
+  assert.match(call('A', 'read', { name: 'my/draft' }, child), /^!NOT_FOUND/);
+  assert.match(call('A', 'write', note('r/x', 'x', 'x', { kind: 'directive' }), child), /^!NOT_ALLOWED/);
+  const reply = call('A', 'children', { level: 'none' });
+  assert.match(reply, /You need no key yourself/);
+  assert.match(call('A', 'start'), /^2 items/);
+  assert.match(call('A', 'start', {}, child), /^!KEY_NEEDED/);
+  assert.match(call('A', 'start', { key: 'main' }, child), /^!KEY_NEEDED/);
+  assert.match(call('A', 'start', { key: /key is (\w+)/.exec(reply)[1] }, child), /^!NO_MEMORY/);
+});
