@@ -52,7 +52,16 @@ Measured on this computer, in milliseconds (median):
 | `write` | 5 to 7 | 20 |
 | `edit`, `mark` | 0.2 or less | 0.2 or less |
 
-Before lists were driven from the folder indexes, `start` took 318 ms at the larger size. Finding words still looks at matching notes of all projects before filtering, so searches grow slowly with the whole database. `erase` scans three small tables; it is rare enough not to pay for more indexes on every save.
+Before lists were driven from the folder indexes, `start` took 318 ms at the larger size.
+
+The search figures hold when the words are fairly rare. SQLite ranks every matching note of all projects before other projects are filtered out, so the cost grows with the number of matches in the whole database. In the worst case, with 50,000 notes that nearly all contain every search word, `start` takes about 270 ms and `find` about 140 ms. With the 676 real notes of 2026-12-25 every tool answers in under 3 ms.
+
+Checked on 2026-12-25 and left as it is, because the gain does not pay for the change:
+
+- Filtering other projects out one step earlier: 7 percent faster in the worst case, slightly slower on the real notes, same results.
+- A larger memory cache or memory mapping: no clear gain.
+- Indexes on `versions.body`, `aliases.item` and `seen.item`: only `erase` would use them. It takes 24 ms without them at the larger size, and they would slow down every save.
+- Opening a long note looks up every possible item name in its text one at a time, up to 350 lookups. Together they take 1.4 ms.
 
 ## Visibility
 
