@@ -21,6 +21,35 @@ Start the server with `node /absolute/path/to/memory_mcp/src/server.js`, optiona
 
 An MCP input message is limited to 10 MiB of serialized bytes, including the JSON-RPC envelope and any escaping. When this limit is exceeded, the server reports a transport error on stderr and closes the connection; the request is not processed. Use the CLI for larger writes. CLI input and full content replacements are still parsed in memory, so available memory limits their size.
 
+## Claude Code's Built-In Memory
+
+Claude Code keeps its own notes for each project, which it calls auto memory. It is on by default, separate from this server, and stored as files in `~/.claude/projects/<project>/memory/`. Codex and other clients do not load those files, so a fact saved there is missing from the shared memory.
+
+The two compete. On 2026-12-25, with Claude Code 2.1.358 and a prototype of the next version of this server, Fable saved project facts in the built-in memory in 4 of 5 sessions, and in 2 of those it saved nothing through MCP. Sonnet did so in 0 of 5.
+
+### Effect On Compaction
+
+Compaction does not depend on the built-in memory. Claude Code replaces the conversation with a summary whether it is on or off. The difference is what comes back afterwards:
+
+- On: the first 200 lines or 25 KB of the project's `MEMORY.md` index are loaded at session start and again after compaction.
+- Off: those notes are neither written nor loaded. Nothing from this server is loaded automatically either; the agent has to call `get_context`.
+- Either way: the summary, the system prompt, and the project's root `CLAUDE.md` remain available.
+
+Four test sessions were compacted, with Fable and Sonnet, each with the built-in memory on and off. All four summaries were made, at about the same length for each model, and every follow-up question was answered correctly. The sessions held only 34,000 to 39,000 tokens, so this does not show what a much longer session loses.
+
+### Switching Safely
+
+Keep the built-in memory on until this server can replace it. Then, in this order:
+
+1. Copy the existing built-in notes into this server. Turning the feature off stops Claude from loading them.
+2. Make sure context is loaded again after compaction. An instruction to call `get_context` depends on the agent following it. Claude Code can also run a `SessionStart` hook with the `compact` matcher, whose output is added to the compacted context. That hook has not been built or tested here.
+3. Turn the built-in memory off for one project by setting `"autoMemoryEnabled": false` in that project's Claude Code settings, and work through at least one long session with a compaction.
+4. Turn it off everywhere through `/memory`, or with the environment variable `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. The variable overrides the setting.
+
+Codex has a similar feature named `memories`. It was off in the Codex CLI 0.179.0 installation checked on the same date; `codex features list` shows its state.
+
+Official references: [Claude Code memory](https://code.claude.com/docs/en/memory), [what survives compaction](https://code.claude.com/docs/en/context-window#what-survives-compaction), and [hooks](https://code.claude.com/docs/en/hooks#sessionstart).
+
 ## Session Identity
 
 Run `node src/cli.js new_session_id` to generate a UUID. Preserve that UUID outside conversation text that may be compacted; generating a new UUID does not recover an earlier session's personal memories. Each write requires the writer's UUID. Shared reads may omit it, but then personal context is unavailable.
