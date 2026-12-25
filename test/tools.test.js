@@ -295,6 +295,15 @@ test('no tool walks a whole table: every query reaches its rows through an index
   }
 });
 
+test('a zero byte or a line break cuts nothing off', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('a/b', 'before\0after', 'body\0 zebra', { tags: ['x\0y'] }));
+  call('A', 'edit', { name: 'a/b', new: 'more', why: 'one\0two\nthree' });
+  const reply = call('B', 'read', { name: 'a/b' });
+  assert.ok(reply.includes('before after') && reply.includes('body\0 zebra\nmore') && reply.includes('one two three') && reply.includes('y'));
+  assert.match(call('B', 'find', { query: 'zebra' }), /a\/b/);
+});
+
 test('a state change or a new summary does not store the text again', (t) => {
   const { call, store } = memory(t);
   call('A', 'write', note('a/b', 'x', 'text'));

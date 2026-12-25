@@ -2,9 +2,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fail } from './database.js';
-import { bytesOf, isText, save, scope, tidyName, version } from './items.js';
+import { bytesOf, save, scope, tidyName, version } from './items.js';
 import { holdsCredential } from './secrets.js';
-import { clip, firstLine } from './text.js';
+import { clip, firstLine, oneLine } from './text.js';
 import { physicalDirectory } from './tools.js';
 
 const encode = (folder) => folder.replace(/[^a-zA-Z0-9]/g, '-');
@@ -84,7 +84,7 @@ export function importNotes(store, directory, notes, source) {
   store.write(() => {
     for (const note of notes) {
       const name = tidyName(note.name);
-      if (!note.body.trim() || !isText(Buffer.from(note.body)) || name.length > 120) {
+      if (!note.body.trim() || name.length > 120) {
         result.skipped.push(note.file);
         continue;
       }
@@ -93,7 +93,7 @@ export function importNotes(store, directory, notes, source) {
         continue;
       }
       const item = store.get('SELECT * FROM items WHERE dir = ? AND name = ? AND owner IS NULL ORDER BY state = \'removed\' LIMIT 1', place.dir, name);
-      const fields = { dir, name, kind: item?.kind ?? 'note', about: clip(note.about.replace(/\s+/g, ' ').trim() || name, 200), tags: JSON.stringify(note.tags) };
+      const fields = { dir, name, kind: item?.kind ?? 'note', about: clip(oneLine(note.about) || name, 200), tags: JSON.stringify(note.tags) };
       const at = new Date(statSync(note.file).mtimeMs).toISOString();
       if (!item) {
         save(store, fields, note.body, { author, at, call: null });

@@ -1,4 +1,4 @@
-const COMMON = new Set(`the and for with that this what was were are is in on of to it we do did be or an as at by from
+const COMMON = new Set(`the and for with that this what was were are is in on of to it we do does did be or an as at by from
   not but about please last week carry thing things stuff pick up continue resume again going working work over back
   where when how why who has have had can could should would will you your our us me my let get got there some any out
   off if so now just also then than they them`.split(/\s+/));
@@ -8,6 +8,9 @@ export function words(query) {
   const found = query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
   return [...new Set(found.filter((word) => word.length > 1 && !COMMON.has(word)))].slice(0, MAX_WORDS);
 }
+
+// Summaries and reasons are one line. Reading a text column back stops at a zero byte, so none may be stored.
+export const oneLine = (text) => text.replace(/[\s\p{Cc}]+/gu, ' ').trim();
 
 export function firstLine(text, max = 200) {
   const lines = text.split('\n').map((line) => line.replace(/^[#>*\-\s]+/, '').trim()).filter(Boolean);

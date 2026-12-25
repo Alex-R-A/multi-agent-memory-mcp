@@ -14,7 +14,7 @@ function claudeHome({ root, project }) {
   writeFileSync(path.join(folder, 'MEMORY.md'), '- [Lib](no-lib.md) - index');
   writeFileSync(path.join(folder, 'no-lib.md'), '---\nname: no-library\ndescription: "Use \\"plain\\" dates"\nmetadata:\n  type: feedback\n---\n\nNo library. See [[clock]] and [[unknown]].\n');
   writeFileSync(path.join(folder, 'clock.md'), '---\nname: clock\ndescription: The clock uses UTC\ntype: project\n---\nUTC everywhere.');
-  writeFileSync(path.join(folder, 'plain.md'), '# Plain\n\nNo header at all.');
+  writeFileSync(path.join(folder, 'plain.md'), '# Plain\n\nNo header at all, and a stray \0 byte.');
   utimesSync(path.join(folder, 'clock.md'), new Date(), new Date(Date.now() - 10 * 86400000));
   return folder;
 }
@@ -31,7 +31,8 @@ test('built-in notes arrive with their summary, age and links, and a second run 
   const note = call('A', 'read', { name: 'feedback/no-lib' });
   assert.match(note, /Use "plain" dates[\s\S]*See \[\[project\/clock\]\] and \[\[unknown\]\]\.[\s\S]*Mentions:\n {2}project\/clock/);
   assert.match(call('A', 'read', { name: 'project/clock' }), /10d ago/);
-  assert.match(call('A', 'read', { name: 'note/plain' }), /Plain: No header at all\./);
+  const plain = call('A', 'read', { name: 'note/plain' });
+  assert.ok(plain.includes('Plain: No header at all, and a stray byte.') && plain.includes('a stray \0 byte'));
   call('A', 'edit', { name: 'feedback/no-lib', new: 'Changed by an agent.' });
   writeFileSync(path.join(folder, 'no-lib.md'), '---\nname: no-library\ntype: feedback\n---\nChanged in the file too.');
   writeFileSync(path.join(folder, 'plain.md'), '# Plain\n\nNow longer.');
@@ -73,7 +74,7 @@ test('Serena notes keep their names and an unknown source is refused', (t) => {
   mkdirSync(path.join(space.project, '.serena/memories/api'), { recursive: true });
   writeFileSync(path.join(space.project, '.serena/memories/api/login.md'), '# Login\n\nUse the token header.');
   writeFileSync(path.join(space.project, '.serena/memories/empty.md'), '\n');
-  assert.match(cli(space, ['import', 'serena']).stdout, /1 added.*skipped as empty or not text: .*empty\.md/);
+  assert.match(cli(space, ['import', 'serena']).stdout, /1 added.*skipped, empty or with too long a name: .*empty\.md/);
   assert.match(call('A', 'read', { name: 'api/login' }), /Login: Use the token header\./);
   assert.match(cli(space, ['import', 'other']).stderr, /import claude or import serena/);
 });

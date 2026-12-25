@@ -1,83 +1,118 @@
 # Memory MCP Implemented Architecture
 
-This document describes the code in the current repository, not the broader [architecture proposal](Memory%20MCP%20Architecture%20Proposal.md). The server is named `memoria-maxima-mcp`. It provides directory-scoped text records through a local MCP server and a CLI backed by the same SQLite database. [Usage](Memory%20MCP%20Usage.md) covers setup and commands.
+This describes the code in this repository, version 0.3.0. [Usage](Memory%20MCP%20Usage.md) covers setup and commands. The [architecture proposal](Memory%20MCP%20Architecture%20Proposal.md) is an earlier plan and is superseded.
 
-Ordered goals, goal posts, attachment-specific records, automatic checkpoint creation, and automatic session identity recovery are not implemented. A caller can store prose or a reference in a generic record, but the server does not assign goal status, manage a queue, fetch attachments, or infer when a checkpoint should be written. Ledger remains separate.
+## Purpose And Boundaries
 
-## Processes And Interfaces
+One memory for every LLM agent on this computer, whichever client it runs in. It stands alone: it does not need Ledger and does not copy its tickets. There is no interface for people, no embedding model and no network access.
 
-The implementation uses Node.js 22.16 or newer, the official MCP SDK, and Node's built-in `node:sqlite` module. The MCP server uses standard input and output; the CLI opens the database directly. Both call the same operations in `src/memory.js`. Multiple MCP server processes and CLI invocations can use one database file, subject to SQLite locking and their filesystem permissions.
+The design is measured against what an agent needs: right answers with few calls and little text. Where two options were tested, the numbers are given below.
 
-The database path is chosen by explicit `--db`, then `MEMORY_MCP_DATABASE`, then `~/.memory-mcp/memory.sqlite3`. The path must be absolute. Initialization is explicit and refuses an existing file. Normal opens require an existing database with the expected application ID and schema version. Successful tool and CLI responses identify the opened database. MCP initialization also identifies the database and CLI script.
+## Files
 
-The MCP server exposes the following implemented tools. Fields after a semicolon are optional.
-
-| Tool | Inputs | Current behavior |
-| --- | --- | --- |
-| `new_session_id` | None | Generate a UUID without registering or preserving it. |
-| `register_session` | `session_id`; `parent_session_id` | Persist an optional direct-parent relationship. An identical registration is idempotent; adding or changing a parent after registration conflicts. |
-| `add_memories` | `directory`, `session_id`, `entries`; `request_id` | Atomically create one to 100 text records and return their IDs and revisions. |
-| `list_memories` | `directory`; `session_id`, `directory_scope`, `categories`, `tag`, `visibility`, `personal_owner`, `include_deleted`, `limit`, `cursor`, `max_response_bytes` | List visible metadata in most-recent-write order. Non-tag results include excerpts; tag results omit body excerpts. |
-| `read_memory` | `directory`, `record_id`; `session_id`, `revision`, `max_chars`, `cursor`, `include_deleted`, `max_response_bytes` | Read a current or retained historical body in pages pinned to one revision. |
-| `update_memory` | `directory`, `session_id`, `record_id`, `expected_revision`, `changes`; `request_id` | Replace content, title, tags, or the global flag. A stale revision fails. |
-| `delete_memory` | `directory`, `session_id`, `record_id`, `expected_revision`; `request_id` | Soft-delete a record and retain its revisions. |
-| `list_revisions` | `directory`, `record_id`; `session_id`, `include_deleted`, `limit`, `cursor`, `max_response_bytes` | List visible revision numbers, authors, timestamps, and change types, newest first. |
-| `get_context` | `directory`; `session_id`, `categories`, `max_items`, `max_content_chars`, `max_response_bytes`, `include_ancestors` | Return a bounded, prioritized view of eligible records with truncation and omission information. |
-
-The CLI exposes these operations using JSON arguments, as well as explicit `init` and `migrate` commands. MCP calls return structured content and a JSON text representation. Tool failures return an error code and message. The MCP input buffer is limited to 10 MiB including the serialized request envelope; an oversized message closes the connection. CLI input is not subject to that MCP limit, but is parsed in memory.
-
-## Records And Storage
-
-Each current record has a UUID, physical origin directory, category, body, optional title and tags, visibility, optional personal owner, global flag, creator and last writer, timestamps, revision, and deletion marker. Categories are nonempty strings; `prime_directives`, `user_instructions`, `environment`, `project`, and `history` are conventions, and custom categories are allowed. Category labels alone do not implement specialized goal or attachment behavior.
-
-Tags are optional. A record accepts up to 50 tags, each at most 128 UTF-16 code units. Deduplication and tag matching use JavaScript uppercase conversion; Unicode normalization and locale-specific matching are not applied. A title is limited to 512 UTF-16 code units and a category to 128. The body must be nonblank. Updates replace the complete content or tag list when those fields are supplied; a null title clears it.
-
-Schema version two uses these tables:
-
-| Table | Implemented contents |
+| File | Responsibility |
 | --- | --- |
-| `memory_records` | Current record metadata, creation sequence, and a placeholder content column. |
-| `memory_revisions` | One metadata snapshot per record revision, with author, timestamp, and operation. Each snapshot retains its own scope and visibility. |
-| `memory_chunks` | Ordered UTF-16LE body chunks for every retained revision. |
-| `sessions` | Session UUID and optional direct parent UUID. |
-| `write_receipts` | Session and request ID, operation fingerprint, and committed result for supported retryable writes. |
+| `src/definitions.js` | The server instructions and the seven tool descriptions. The wording was tested with real agents, so change it only together with a new test. |
+| `src/server.js` | MCP over standard input and output. Finds out from the host which session and agent is calling. |
+| `src/cli.js` | The same tools on the command line, plus the upkeep commands. |
+| `src/tools.js` | What each tool does, its argument checks, its limits and the text it returns. |
+| `src/items.js` | Items, versions, visibility, search, links and goal order. |
+| `src/database.js` | Schema, transactions, opening, creating and backing up. |
+| `src/secrets.js` | Encryption, and recognising passwords in places where they must not be. |
+| `src/import.js`, `src/migrate.js` | Notes from Claude Code and Serena, and the upgrade from version 2. |
+| `src/text.js` | Splitting queries into words, and short text forms. |
 
-Bodies are stored in chunks of at most 16,384 UTF-16 code units, without splitting a valid surrogate pair at a chunk boundary. Paged reads do not load a whole body into the Node heap. Each revision retains its own chunks, including metadata-only edits and deletion, so repeated edits to a large record increase database size. Full replacement content is still received and parsed as one request.
+The server and the command line call the same `runTool`. Several server processes and commands can use one database at the same time.
 
-## Directory Scope And Visibility
+## Storage
 
-Existing directories are resolved to physical paths, including symlink targets. Directory inheritance follows physical ancestors, not the logical parent of a symlink. Discovery requires an existing directory. Direct reads and mutations can address a missing source directory when the server can resolve its surviving ancestors; this cannot recover the former target of a removed or retargeted symlink. Project moves and separate worktrees are not automatically mapped to one identity.
+| Table | Contents |
+| --- | --- |
+| `items` | The current state of each item: folder, name, owner, kind, state, summary, tags, goal position. |
+| `versions` | Every version with its summary, state, reason, author and time. |
+| `bodies` | The texts and files. Versions that did not change the text share one body. |
+| `search` | The full-text index. |
+| `aliases` | Earlier names of renamed items, so old links keep working. |
+| `seen` | Which version each session last read. Entries expire after 60 days. |
+| `child_keys` | Keys handed to child agents. |
 
-Shared records are visible within their directory scope. A global record is shared and visible from every directory using the database. Global records remain eligible when ancestor inheritance is disabled or a descendant tag search is requested. Sibling directory records do not otherwise inherit from one another.
+Indexes on `items` cover the folder and name, the name alone, global items and removed items. The last two are partial and hold only those rows. A test runs all tools and fails if any of their queries walks a whole table.
 
-Personal records belong to the writing session. Their owner and a registered direct child can read them when directory scope permits. A child cannot edit or delete the parent's personal records, and the parent does not automatically receive the child's personal records. Any session can edit or delete a shared record. Supplying a session UUID on reads includes its eligible personal context; omitting it gives shared-only reads. The `personal_context_available` flag indicates that a session ID was supplied, not that a checkpoint was found.
+- The search index keeps no second copy of the text. At 20,000 notes that takes 24 MB instead of 66 MB, at the same speed. A prefix index gained nothing and was left out.
+- The database uses write-ahead logging. A save takes 0.07 ms instead of 0.29 ms, and agents can read while another one saves. With the default mode they got "database is locked".
+- Every save is one transaction that takes the write lock at its start. Reads take no write lock, except to note a version the session had not seen.
 
-Session UUIDs and parent claims are cooperative identifiers, not authentication. A caller can supply another UUID or claim a parent relationship. The host must preserve a session UUID outside context that may be compacted. Registration is not required for ordinary reads or writes; it is needed for a child's access to its direct parent's personal records.
+Measured on this computer, in milliseconds (median):
 
-Setting `global` to true on a personal record immediately publishes its current version as shared. Its earlier personal revisions retain their original access rules. Setting global scope to false does not turn a shared record into a personal record. Direct reads and revision lists check access to both the current record and the selected historical revision.
+| Call | 4,000 notes | 50,000 notes in 30 projects |
+| --- | --- | --- |
+| `start` with a task | 14 to 19 | 35 to 37 |
+| `find`, three words | 4 to 6 | 16 to 18 |
+| `read` with links | 0.5 | 1 |
+| `write` | 5 to 7 | 20 |
+| `edit`, `mark` | 0.2 or less | 0.2 or less |
 
-## Retrieval And Pagination
+Before lists were driven from the folder indexes, `start` took 318 ms at the larger size. Finding words still looks at matching notes of all projects before filtering, so searches grow slowly with the whole database. `erase` scans three small tables; it is rare enough not to pay for more indexes on every save.
 
-`get_context` selects prime directives first, then user instructions, the caller's personal records, permitted parent personal records, project and environment records, and other categories. Within those priorities it favors nearer directories; personal records at the same directory and priority use most-recent-write order. Content or records can be excluded by the limits, and the response labels truncation and counts visible omissions. It does not identify a designated handoff or verify whether a stored claim remains current.
+## Visibility
 
-An untagged list defaults to the requested directory and its ancestors. A tag search defaults to that directory and all descendants; the caller can explicitly select either scope. Category filters use exact case-sensitive strings, while tag matching is case-insensitive. Visibility filtering occurs before pagination. A list cursor is tied to the selected filters and limits and detects changes to the visible result set; continuation then returns `PAGINATION_CHANGED` and the caller must restart. This is not a retained search snapshot, and continuous writes can prevent a traversal from finishing.
+An item is visible from its own folder, from folders inside it, and from the folders above it, and everywhere if it is global. Folders are resolved to physical paths, so a symlink leads to the same memory. A personal item is visible only to the session that saved it. When a personal item is shared, its earlier versions stay private.
 
-A record-read cursor pins the record and revision, so a concurrent update cannot mix bodies from different revisions. The server checks access again on each page. `include_deleted` is required to inspect a deleted current record or its retained history; no same-ID restore operation is implemented.
+Writing a name that already exists in the same folder or above it means that item, so a subfolder cannot silently hide a rule. These rules keep results relevant. They are not a security barrier, since every process of the same user can open the file.
 
-`get_context`, `list_memories`, `list_revisions`, and `read_memory` bound successful serialized MCP results by `max_response_bytes`, default 65,536 and maximum 262,144 bytes. The calculation includes text, structured content, and space for modern protocol metadata, but excludes JSON-RPC and client framing. Character limits use Unicode code points, not model tokens. If essential metadata or the next character cannot fit, the operation returns `RESPONSE_LIMIT_TOO_SMALL`. A client can still truncate a response independently.
+## Sessions And Child Agents
 
-## Changes, History, And Recovery
+Agents do not handle identifiers. What the hosts provide was measured on 2026-12-25:
 
-Each write uses a SQLite `BEGIN IMMEDIATE` transaction. The current metadata, revision snapshot, body chunks, and optional retry receipt commit or roll back together. Reads use a transaction for a consistent database snapshot during one operation. The server configures a five-second SQLite busy timeout and returns `DATABASE_BUSY` when the database remains locked. It does not select a journal mode itself.
+- Claude Code 2.1.358 sets `CLAUDE_CODE_SESSION_ID` for the server. The server keeps running through `/clear`, so personal items remain visible after it. Child agents look exactly like their parent.
+- Codex CLI 0.179.0 sends the session and the calling thread with each request, so children are recognised.
+- Any other client gets one session per server process.
 
-Updates and deletes require the current `expected_revision` and the exact returned `source_directory`. A conflicting revision returns `REVISION_CONFLICT` rather than replacing a newer change. `request_id` is optional for create, update, and delete. The key is scoped to a session across these operations; an identical retry returns the committed result, while different arguments or a different operation return `REQUEST_ID_CONFLICT`. Receipts are retained. Without a reused request ID, a lost response can leave the result uncertain.
+Because Claude Code does not tell children apart, `children` hands out keys. After the first one, every call in that session needs a key, and a call without one is refused, so a child cannot read memory by accident. A child cannot save or change rules and cannot give its own children more access than it has.
 
-Deletion hides the current record from ordinary reads and creates a retained deletion revision. Revision history is per record, not a database backup or a snapshot of the entire project. The API does not offer permanent deletion or restoration.
+## Changes And History
 
-Version-one databases require the explicit CLI migration. In one transaction the migration verifies current content against its current revision, converts and verifies each historical body, removes the old body copies from metadata, and updates the schema version. Stop older server processes and take a SQLite-aware backup first. Migration requires temporary disk space and SQLite native memory for the largest legacy revision.
+Replacing an item requires having read its current version, and a reason. This replaced revision numbers, which agents had to carry along. An exact edit needs no earlier read, because the old text must match, once, or with `all` everywhere.
 
-## Verification And Limits
+Each version stores a fingerprint of the call that made it. If the same call arrives again while that version is still current, the reply is "Already saved" and nothing changes. This replaced request identifiers. The fingerprint includes `MEMORY_KEY`, because a plain hash would let someone holding the file test guesses of a short password.
 
-The test suite exercises the local MCP and CLI, version migration and rollback, revision-pinned reads, directory and session visibility, interrupted writes, retry receipts, lock conflicts, and bounded pagination. Process termination tests do not establish behavior under physical power loss. Cross-process tests do not cover every possible interleaving or sustained load.
+## Search
 
-No test has established that a real Codex client preserves a memory UUID across compaction or writes a useful checkpoint before an interruption. The CLI can recover existing memory when the server connection is unavailable, provided it can open the same database and the caller retains the required UUID and directory.
+SQLite's `bm25` ranks the results, with the name, summary and tags weighted above the text (8, 6, 5 and 1). Any matching word counts. A second measure, the share of the query's rarer words an item covers, only decides which results are close enough to list. The reply states how many items matched and which words were found nowhere, so an agent knows when it has seen everything.
+
+On 100 questions written by two other models, against 3,276 real notes, `start` with the question listed the right note among its few matches in 72, and `find` with a short query in 91. Search by meaning was considered and left out: it needs a model and a second index, and the misses that remained did not justify either.
+
+## Decisions Backed By Trials
+
+| Choice | Evidence |
+| --- | --- |
+| Reading several items or a whole topic in one call, and stating what a reply left out | 24 of 24 tasks right with 66 calls, against 21 of 24 with 206 calls for the earlier tool design. |
+| Not showing short notes in full inside search results | Saved only 6 percent of the text. |
+| Asking for `start` before the first reply | Agents skipped memory in 0 of 16 sessions, against 4 of 16 with softer wording. |
+| No reminders about loose findings | They made no measurable difference to what later sessions knew. |
+
+These trials were small and used two Claude models on invented projects and copies of real notes.
+
+## Secrets
+
+The text of a `secret` is encrypted with AES-256-GCM. The key is derived with scrypt from `MEMORY_KEY` and a random salt for each version. A secret is not in the search index, in `start`, or in the listing of a topic; it opens only by name. Turning a note into a secret encrypts its earlier versions, hides summaries that repeated part of it, and rebuilds the search index. Old copies of the changed pages can remain in the write-ahead log until SQLite reuses it, and in backups made earlier.
+
+## Limits
+
+| What | Limit |
+| --- | --- |
+| `start` | 8,000 characters |
+| `find` | 10 matches a page, 40 in a list, at most 100 |
+| `read` | 12,000 characters, then it continues by line; 20,000 for a topic |
+| Name, summary | 120 and 200 characters |
+| Copied file | 16 MB, held in memory while it is saved |
+| MCP message | 10 MiB; a larger one closes the connection |
+
+## What Is Not Covered
+
+- Loss of power during a save was not tested. Killing the process was.
+- At most eight processes were tested writing at once.
+- Moving or renaming a project folder leaves its items at the old path.
+- Backups are made only on request.
+- Compaction was tested with short sessions and the manual command only.
+- Version 1 databases can no longer be upgraded. None is left on this computer.

@@ -8,7 +8,7 @@ import {
   save, scope, search, seenVersion, textOf, tidyName, unread, version, VISIBLE,
 } from './items.js';
 import { fingerprint, looksSecret } from './secrets.js';
-import { age, clip, count, size, words } from './text.js';
+import { age, clip, count, oneLine, size, words } from './text.js';
 
 const START_LIMIT = 7800;
 const RULES_LIMIT = 3000;
@@ -443,7 +443,7 @@ function validName(given) {
 }
 
 function validAbout(given) {
-  const about = given.trim().replace(/\s+/g, ' ');
+  const about = oneLine(given);
   if (!about) fail('about is required: one line saying what this holds, so another agent can decide whether to open it');
   if (about.length > ABOUT_LIMIT) fail(`about is ${about.length} characters; keep it to ${ABOUT_LIMIT}`);
   return about;

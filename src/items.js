@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer';
 import path from 'node:path';
 import { fail } from './database.js';
 import { exposes, refuseExposed, seal, unseal } from './secrets.js';
-import { words } from './text.js';
+import { oneLine, words } from './text.js';
 
 const SEEN_DAYS = 60;
 const today = () => Math.floor(Date.now() / 86400000);
@@ -75,7 +75,7 @@ export function textOf(store, row) {
   return row.format === 'sealed' ? unseal(bytesOf(store, row)) : bytesOf(store, row).toString('utf8');
 }
 
-export const isText = (bytes) => !bytes.includes(0) && isUtf8(bytes);
+const isText = (bytes) => !bytes.includes(0) && isUtf8(bytes);
 
 // The index stems words, and a word longer than three letters also matches longer words that start with it.
 const term = (word) => `"${word}"${word.length > 3 ? '*' : ''}`;
@@ -154,10 +154,11 @@ export function placeGoal(store, place, { before, after }, skip = null) {
 const indexed = (item) => [item.name, item.about, JSON.parse(item.tags).join(' ')].join('\0') + (item.state === 'removed');
 
 // Saves a new version. `body` is a string, a Buffer, or undefined to keep the current one.
-export function save(store, item, body, { why = null, author, call = null, at = new Date().toISOString() }) {
+export function save(store, item, body, { why: reason = null, author, call = null, at = new Date().toISOString() }) {
+  const why = reason && oneLine(reason);
   const before = item.id === undefined ? null : byId(store, item.id);
   const next = { state: 'open', owner: null, global: 0, tags: '[]', position: null, source: null, ...item,
-    version: (before?.version ?? 0) + 1, updated_at: at, author };
+    about: oneLine(item.about), version: (before?.version ?? 0) + 1, updated_at: at, author };
   let stored;
   let text = null;
   if (body === undefined) {

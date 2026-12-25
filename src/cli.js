@@ -61,7 +61,7 @@ function importAll(store, source, directory, dryRun) {
       continue;
     }
     const { added, updated, same, kept, skipped, secret } = importNotes(store, folder, notes, source);
-    print(`${folder}: ${added} added, ${updated} updated, ${same} unchanged, ${kept} kept because they changed here${skipped.length ? `, skipped as empty or not text: ${skipped.join(', ')}` : ''}`);
+    print(`${folder}: ${added} added, ${updated} updated, ${same} unchanged, ${kept} kept because they changed here${skipped.length ? `, skipped, empty or with too long a name: ${skipped.join(', ')}` : ''}`);
     reportSecret(secret);
   }
   print(`${count(total, 'note')} in ${count(jobs.length, 'project')}${dryRun ? '. Nothing was saved.' : ''}`);
