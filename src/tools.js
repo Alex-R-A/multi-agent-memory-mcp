@@ -489,9 +489,13 @@ function write(store, args, { place, who, dir, call, file }) {
   }
   const about = validAbout(args.about);
   const kind = args.kind ?? prior?.kind ?? (file ? 'file' : 'note');
-  const body = file ? file.bytes : args.content?.trim() ? args.content : about;
+  // Without content only the summary of an existing item changes. Taking the summary for the text would throw the text away.
+  const given = file || args.content?.trim();
+  const keep = Boolean(prior && !given && textOf(store, version(store, prior)) !== prior.about);
+  if (!given && (kind === 'secret' || prior?.kind === 'secret') && !(keep && kind === prior.kind)) fail('content is required: the password, token or key itself, and what is needed to use it');
+  const body = file ? file.bytes : keep ? undefined : args.content?.trim() ? args.content : about;
   const saved = file ? `, ${size(file.bytes.length)} copied from the file` : '';
-  const common = { about, kind, source: file?.source ?? null };
+  const common = { about, kind, source: keep ? prior.source : file?.source ?? null };
   const position = () => (kind === 'goal' ? placeGoal(store, prior ? scope(prior.dir, who) : place, args, prior?.id) : null);
   if (prior) {
     const next = save(store, {
@@ -501,7 +505,7 @@ function write(store, args, { place, who, dir, call, file }) {
       position: kind === 'goal' && prior.kind === 'goal' && args.before === undefined ? prior.position : position(),
     }, body, { why: args.why.trim(), author: who.author, call });
     const where = next.dir === dir ? '' : next.global ? ', the global item' : ` in ${next.dir}`;
-    return `Saved ${next.name} v${next.version}${where}${saved}${prior.state === 'doubtful' ? '. It was marked doubtful; it is open again' : ''}`;
+    return `Saved ${next.name} v${next.version}${where}${saved}${prior.state === 'doubtful' ? '. It was marked doubtful; it is open again' : ''}${keep ? '. Only the summary was changed; to replace the text, pass content' : ''}`;
   }
   const topic = name.includes('/') ? `${name.split('/')[0].toLowerCase()}/` : null;
   const related = topic ? search(store, place, `${name.replace(/[/_-]/g, ' ')} ${about}`)
@@ -510,6 +514,15 @@ function write(store, args, { place, who, dir, call, file }) {
     position: position() }, body, { why: args.why?.trim() || null, author: who.author, call });
   return `Saved ${name} v1 (${args.personal ? 'personal' : args.global ? 'shared, global' : 'shared'})${saved}${related.length
     ? `\nAlso under ${topic} If this makes one of them wrong, edit or mark it:\n${related.map((hit) => `  ${hit.name}: ${byId(store, hit.id).about}`).join('\n')}` : ''}`;
+}
+
+// The summary with the same correction, if it holds the old words once, or everywhere with `all`, and not as part of a longer word.
+function corrected(about, old, added, all) {
+  const words = new RegExp(`(?<![\\p{L}\\p{N}])${old.replace(/[$()*+.?[\\\]^{|}]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'gu');
+  const times = about.match(words)?.length ?? 0;
+  const next = about.replace(words, () => added);
+  const fits = next.trim() && !next.includes('\n') && next.length <= ABOUT_ACCEPTED;
+  return fits && (times === 1 || (all && times)) ? next : undefined;
 }
 
 function edit(store, args, { place, who, call }) {
@@ -524,10 +537,15 @@ function edit(store, args, { place, who, call }) {
     fail('Nothing to change. Give new (with old to replace text, without it to add to the end), or about, tags, rename.');
   }
   if (old !== undefined && (!old || added === undefined)) fail('old needs the exact text to replace, and new the text to put there');
-  // Agents often quote the summary when they correct it. That is clear enough to do what they mean.
-  if (old && added !== undefined && !item.source && item.about.includes(old) && !textOf(store, version(store, item)).includes(old)) {
-    about ??= item.about.replaceAll(old, added);
-    old = added = undefined;
+  // A correction belongs in the summary too, or agents that read only the summary go on with the old fact. Not for a secret:
+  // its summary is not encrypted, and the new text may be the password.
+  if (old && !item.source) {
+    const inText = textOf(store, version(store, item)).includes(old);
+    if (inText) about ??= item.kind === 'secret' ? undefined : corrected(item.about, old, added, args.all);
+    else if (item.about.includes(old)) {
+      about ??= item.about.replaceAll(old, added);
+      old = added = undefined;
+    }
   }
   if (args.personal && !item.owner) fail('A shared item cannot become personal, because others may have read it.');
   if (args.global && args.personal) fail('personal and global cannot both be true');
@@ -560,7 +578,9 @@ function edit(store, args, { place, who, call }) {
   const next = save(store, { ...item, name, owner, about: about === undefined ? item.about : validAbout(about),
     tags: args.tags ? validTags(args.tags) : item.tags, global: args.global === undefined ? item.global : Number(args.global) },
   body, { why: args.why?.trim() || null, author: who.author, call });
-  return `Saved ${next.name} v${next.version}${about !== undefined || added === undefined ? '' : `\nIts summary still says: "${item.about}". If that is no longer right, edit about.`}`;
+  const summary = args.about !== undefined || (about === undefined && added === undefined) ? ''
+    : about === undefined ? `\nIts summary still says: "${item.about}". If that is no longer right, edit about.` : `\nIts summary now says: "${next.about}"`;
+  return `Saved ${next.name} v${next.version}${summary}`;
 }
 
 function mark(store, args, { place, who, call }) {
@@ -603,8 +623,10 @@ function children(store, args, { who, session, hostKnowsChildren }) {
 // session that was resumed has a new server; its last look is then the newest version it saw. Versions are numbered in the
 // order they were saved.
 const newestVersion = (store) => store.get('SELECT max(rowid) AS newest FROM versions').newest ?? 0;
-const lookedAt = (store, author) => store.looks.get(author) ?? store.get(`SELECT max(v.rowid) AS newest FROM seen s
-  JOIN versions v ON v.item = s.item AND v.version = s.version WHERE s.who = ?`, author).newest;
+// Per folder, because a look at one project says nothing about another.
+const look = (who, dir) => `${who.author}\n${dir}`;
+const lookedAt = (store, who, dir) => store.looks.get(look(who, dir)) ?? store.get(`SELECT max(v.rowid) AS newest FROM seen s
+  JOIN versions v ON v.item = s.item AND v.version = s.version JOIN items i ON i.id = s.item WHERE s.who = ? AND i.dir = ?`, who.author, dir).newest;
 
 function news(store, { who, place, since }, reply) {
   if (since === null || since === newestVersion(store)) return reply;
@@ -626,7 +648,7 @@ export function runTool(store, tool, args, caller) {
   const dir = physicalDirectory(args.directory ? path.resolve(caller.dir, args.directory) : caller.dir, tool === 'write');
   const prepare = () => {
     const who = identify(store, tool, args, caller);
-    return { who, dir, place: scope(dir, who), session: caller.session, hostKnowsChildren: caller.hostKnowsChildren, opened: [], since: lookedAt(store, who.author) };
+    return { who, dir, place: scope(dir, who), session: caller.session, hostKnowsChildren: caller.hostKnowsChildren, opened: [], since: lookedAt(store, who, dir) };
   };
   if (!saving) {
     const [reply, context, fresh, newest] = store.read(() => {
@@ -639,17 +661,17 @@ export function runTool(store, tool, args, caller) {
     if (fresh.length) {
       try { store.write(() => markSeen(store, context.who.author, fresh)); } catch { /* See above. */ }
     }
-    store.looks.set(context.who.author, newest);
+    store.looks.set(look(context.who, dir), newest);
     return reply;
   }
   const file = tool === 'write' && args.file !== undefined ? loadFile(args, dir) : null;
-  const [reply, author, newest] = store.write(() => {
+  const [reply, who, newest] = store.write(() => {
     const context = prepare();
     const call = fingerprint(JSON.stringify([tool, dir, context.who.author, canonical(args), file?.hash]));
     const text = news(store, context, WRITERS[tool](store, args, { ...context, call, file }));
-    return [text, context.who.author, newestVersion(store)];
+    return [text, context.who, newestVersion(store)];
   });
   // Only after the transaction is saved, so a refused call does not swallow the notice.
-  store.looks.set(author, newest);
+  store.looks.set(look(who, dir), newest);
   return reply;
 }

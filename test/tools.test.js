@@ -486,6 +486,73 @@ test('short matches are shown whole at the start and count as read', (t) => {
   assert.match(call('B', 'edit', { name: 'ship/log', new: 'x', why: 'w', about: 'z' }), /^!READ_FIRST/);
 });
 
+test('a new summary without a text never throws the text away', (t) => {
+  const { call, project } = memory(t);
+  call('A', 'write', note('long/doc', 'Draft of the plan', 'step one\nstep two'));
+  assert.match(call('A', 'write', { name: 'long/doc', about: 'Plan, approved', why: 'approved' }), /^Saved long\/doc v2\. Only the summary was changed/);
+  assert.match(call('A', 'read', { name: 'long/doc' }), /Plan, approved[\s\S]*step one\n.*step two/);
+  writeFileSync(path.join(project, 'spec.txt'), 'clause 1');
+  call('A', 'write', { name: 'long/spec', about: 'Spec', file: 'spec.txt' });
+  call('A', 'write', { name: 'long/spec', about: 'Spec, final', why: 'final' });
+  assert.match(call('A', 'read', { name: 'long/spec' }), /Spec, final[\s\S]*clause 1/);
+  assert.match(call('A', 'edit', { name: 'long/spec', new: 'x' }), /This is a copied file/, 'it is still a copy of a file');
+  call('A', 'write', { name: 'api/port', about: 'Port 80' });
+  assert.equal(call('A', 'write', { name: 'api/port', about: 'Port 81', why: 'moved' }), 'Saved api/port v2', 'here the summary is the text');
+  assert.doesNotMatch(call('A', 'read', { name: 'api/port' }), /80/);
+});
+
+test('a secret needs its content', (t) => {
+  const { call } = memory(t);
+  assert.match(call('A', 'write', { name: 'ops/key', about: 'Key of the gateway', kind: 'secret' }), /^!INVALID_ARGUMENT: content is required/);
+  call('A', 'write', note('ops/key', 'Key of the gateway', 'user ops, Kestrel-4471-blue', { kind: 'secret' }));
+  assert.match(call('A', 'write', { name: 'ops/key', about: 'Key of gateway two', why: 'clearer' }), /Only the summary was changed/);
+  assert.match(call('A', 'read', { name: 'ops/key' }), /gateway two[\s\S]*Kestrel-4471-blue/);
+  assert.match(call('A', 'write', { name: 'ops/key', about: 'Key of gateway two', kind: 'note', why: 'w' }), /content is required/, 'the text does not leave the encryption by accident');
+});
+
+test('a correction reaches the summary as well', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('deploy/staging', 'Staging runs on alpha, port 80', 'Runs on alpha.\nPort 80, health on 8080.'));
+  const fix = (old, added, more = {}) => call('A', 'edit', { name: 'deploy/staging', old, new: added, why: 'w', ...more });
+  assert.match(fix('alpha', 'beta'), /Its summary now says: "Staging runs on beta, port 80"/);
+  assert.match(fix('ort 80,', 'ort 81,'), /Its summary still says: "Staging runs on beta, port 80"/, 'not in the summary like that');
+  assert.match(fix('Runs', 'Sits', { about: 'Staging: beta, port 81' }), /^Saved deploy\/staging v4$/, 'a summary of its own comes first');
+  assert.match(fix('80', '90', { all: true }), /Its summary still says: "Staging: beta, port 81"/, 'no part of a longer number');
+  call('A', 'write', note('api/limits', 'Limit 100 a minute, burst 100', 'key 100\naddress 100'));
+  assert.match(call('A', 'edit', { name: 'api/limits', old: '100', new: '200', all: true, why: 'w' }), /now says: "Limit 200 a minute, burst 200"/);
+  const corrects = (about, text, old, added) => {
+    call('A', 'write', note('api/one', about, text, { why: 'w' }));
+    return /summary (now|still) says: "(.*?)"/.exec(call('A', 'edit', { name: 'api/one', old, new: added, why: 'w' })).slice(1).join(': ');
+  };
+  assert.equal(corrects('Limit 100, burst 100', 'key 100', '100', '200'), 'still: Limit 100, burst 100', 'unclear which one is meant');
+  assert.equal(corrects('Health on 8080', 'port 80', '80', '90'), 'still: Health on 8080', 'part of a longer number');
+  assert.equal(corrects('Costs 5 a day', 'costs 5', '5', '$& $1'), 'now: Costs $& $1 a day', 'taken literally');
+  assert.equal(corrects('Costs 5 a day', 'costs 5', '5', 'x'.repeat(400)), 'still: Costs 5 a day', 'would be too long');
+});
+
+test('correcting a secret never carries the new password into its readable summary', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('ops/door', 'Door code, room 4471', 'code 4471', { kind: 'secret' }));
+  const reply = call('A', 'edit', { name: 'ops/door', old: '4471', new: '8820', why: 'changed' });
+  assert.match(reply, /^Saved ops\/door v2/);
+  assert.doesNotMatch(reply, /8820/);
+  assert.match(call('A', 'find', { query: 'door code' }), /Door code, room 4471/);
+  assert.match(call('A', 'read', { name: 'ops/door' }), /code 8820/);
+});
+
+test('looking at another project does not use up the news of this one', (t) => {
+  const { call, other, store } = memory(t);
+  call('B', 'start');
+  call('A', 'write', note('queue/choice', 'We use pg-boss', 'x'));
+  assert.doesNotMatch(call('B', 'find', { query: 'zebra', directory: other }), /pg-boss/);
+  assert.match(call('B', 'find', { query: 'zebra' }), /Saved by other agents since your last call:\n.*We use pg-boss/);
+  call('A', 'write', note('kiosk/port', 'Port 9444', 'x', { directory: other }));
+  call('C', 'read', { name: 'kiosk/port', directory: other });
+  call('A', 'write', note('queue/size', 'Six thousand a day', 'x'));
+  store.looks.clear();
+  assert.doesNotMatch(call('C', 'find', { query: 'zebra' }), /Six thousand/, 'nothing is news in a project never looked at');
+});
+
 test('a goal that matches strongly does not push weaker matches out', (t) => {
   const { call } = memory(t);
   for (const n of [1, 2, 3, 4, 5, 6]) call('A', 'write', note(`misc/item-${n}`, `Unrelated ${n}`, `filler text ${n}`));

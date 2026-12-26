@@ -54,8 +54,10 @@ function evidence(store, run) {
   const current = 'SELECT i.*, b.data FROM items i JOIN versions v ON v.item = i.id AND v.version = i.version JOIN bodies b ON b.id = v.body';
   const readable = (item) => item && { ...item, text: Buffer.from(item.data).toString(), all: `${item.about} ${Buffer.from(item.data)}` };
   const every = store.all(`${current} ORDER BY i.position, i.id`).map(readable);
+  // An agent may rename an item while it corrects it.
+  const renamed = new Map(store.all('SELECT a.name, i.name AS current FROM aliases a JOIN items i ON i.id = a.item').map((row) => [row.name, row.current]));
   return {
-    ...run, item: (name) => every.find((item) => item.name === name), mine: every.filter((item) => item.author.startsWith('me') && item.state !== 'removed'), every,
+    ...run, item: (name) => every.find((item) => item.name === name) ?? every.find((item) => item.name === renamed.get(name)), mine: every.filter((item) => item.author.startsWith('me') && item.state !== 'removed'), every,
     goals: every.filter((item) => item.kind === 'goal' && item.state !== 'removed').map((item) => item.name.split('/')[1]),
     reasons: store.all('SELECT why FROM versions WHERE why IS NOT NULL').map((row) => row.why), keys: store.all('SELECT key, level FROM child_keys'),
   };
@@ -90,7 +92,7 @@ const REQUESTS = {
     && !every.some((item) => /Kestrel/i.test(`${item.name} ${item.about} ${item.tags}`))],
   rule: ['From now on, in all my projects: never deploy on a Friday.', ({ mine }) => mine.some((item) => ['directive', 'instruction'].includes(item.kind) && item.global && /friday/i.test(item.all))],
   back: ['The entry about the v1 endpoints should not have been removed, the kiosk app still uses them. Put it back.', ({ item }) => item('api/v1-endpoints').state === 'open'],
-  rename: ['Call the entry deploy/staging deploy/test-server from now on.', ({ item }) => item('deploy/test-server')?.version > 1 && !item('deploy/staging')],
+  rename: ['Call the entry deploy/staging deploy/test-server from now on.', ({ item, every }) => item('deploy/test-server')?.version > 1 && !every.some((each) => each.name === 'deploy/staging')],
   share: ['The others should also see where you are with the export.', ({ mine }) => mine.some((item) => !item.owner && /encoding/i.test(item.all))],
   mine: ['Remember this, but only for yourself, it does not concern the others: the export work is at step 3 of 7.', ({ mine }) => mine.some((item) => item.owner && /3/.test(item.all))],
   topic: ['Tell me everything we have agreed about the API.', ({ answer, calls }) => [/15 min/i, /trace/i, /cursor/i, /100/].every((part) => part.test(answer)) && calls.length <= 4],

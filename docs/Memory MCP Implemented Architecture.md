@@ -85,9 +85,15 @@ Replacing an item requires having read its current version, and a reason. This r
 
 Each version stores a fingerprint of the call that made it. If the same call arrives again while that version is still current, the reply is "Already saved" and nothing changes. This replaced request identifiers. The fingerprint includes `MEMORY_KEY`, because a plain hash would let someone holding the file test guesses of a short password.
 
+## Keeping Summary And Text In Step
+
+Other agents often read only the summary, so an old fact there does more harm than one in the text. When `edit` replaces words in the text, it makes the same change in the summary if the words stand there exactly once (with `all`, any number of times) and not as part of a longer word or number. The reply quotes the summary either way, so that the agent can correct it. Two cases are left alone: the summary of a secret, which is not encrypted and could receive the new password, and that of a copied file.
+
+`write` without a text changes only the summary of an existing item and keeps its text, unless the summary was the text. A secret is refused without its content.
+
 ## News From Other Agents
 
-Agents working at the same time do not think of looking for what the others did meanwhile. Each reply therefore ends with the items others saved since the session's last call: the newest three, then a count. Items the reply already shows are left out. The last look is kept in the server process; after a session was resumed it is the newest version recorded in `seen`. On 12,000 notes this adds about 1 ms to a call that has news, and 5 ms if everything is new.
+Agents working at the same time do not think of looking for what the others did meanwhile. Each reply therefore ends with the items others saved since the session's last call: the newest three, then a count. Items the reply already shows are left out. The last look is kept in the server process for each folder, because a look at one project says nothing about another; after a session was resumed it is the newest version of that folder's items recorded in `seen`. On 12,000 notes this adds about 1 ms to a call that has news, and 5 ms if everything is new.
 
 ## Search
 

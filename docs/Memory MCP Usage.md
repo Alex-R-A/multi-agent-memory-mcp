@@ -76,8 +76,8 @@ The window was made small for this, so each compaction happened at about 35,000 
 | `start` | Rules to follow, open goals, items that match the task, newest items and a map of topics. Short matches are shown in full. At most 8,000 characters. |
 | `find` | Search names, summaries, tags and full text. `booking/` lists a topic, `/` lists all topics, `kind` filters. |
 | `read` | Open one item, several, whole topics, or a mix of them. Shows linked items, earlier versions and the reasons for changes. |
-| `write` | Save a new item, copy a file into memory, or replace an item. |
-| `edit` | Change part of an item, its summary, tags or name, or share a personal item. |
+| `write` | Save a new item, copy a file into memory, or replace an item. A new summary without a text changes only the summary of an existing item. |
+| `edit` | Change part of an item, its summary, tags or name, or share a personal item. A correction in the text is made in the summary too, if the same words clearly stand there; the reply shows the summary. |
 | `mark` | Set the state (open, working, done, doubtful, removed) or move a goal. |
 | `children` | Decide what a child agent may see: nothing, shared items, or also the parent's personal items. |
 
@@ -87,7 +87,7 @@ An item belongs to a folder. It is seen from that folder, from every folder insi
 
 Changing something that exists needs a reason, which is kept in its history. An agent cannot replace an item that another agent changed unless it has read the current version, even if it made a small change of its own in between. Nothing is lost by `removed`: the history stays and `mark` can bring the item back.
 
-A reply ends with what other agents saved since the session's last call, at most three items and a count of the rest. An agent that makes no call is not told.
+A reply ends with what other agents saved since the session's last call for the same folder, at most three items and a count of the rest. An agent that makes no call is not told.
 
 ### Child Agents
 
