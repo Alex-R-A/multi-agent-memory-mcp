@@ -4,7 +4,8 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { backupDatabase, createDatabase, fail, MemoryError, openStore } from './database.js';
+import { backupDaily, backupDatabase, planBackups } from './backup.js';
+import { createDatabase, fail, MemoryError, openStore } from './database.js';
 import { TOOLS } from './definitions.js';
 import { claudeProjects, importNotes, serenaNotes } from './import.js';
 import { byId, destroy, find, locate, personalOwners, physicalDirectory, scope, tidyName } from './items.js';
@@ -23,6 +24,7 @@ Upkeep:
   init                      create the database
   migrate                   upgrade an older database; keeps a copy of it first
   backup FILE               copy the database to a new file and check the copy
+  backup --daily FOLDER     do that now and once a day from now on; the last 7 copies are kept
   import claude             bring over Claude Code's built-in notes for every project
   import serena             bring over the Serena notes of one project
       --directory DIR       import only this project
@@ -113,7 +115,7 @@ try {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
-      db: { type: 'string' }, args: { type: 'string' }, session: { type: 'string' }, directory: { type: 'string' },
+      db: { type: 'string' }, args: { type: 'string' }, session: { type: 'string' }, directory: { type: 'string' }, daily: { type: 'string' },
       'dry-run': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
@@ -127,7 +129,10 @@ try {
   } else {
     store = openStore(values.db);
     const directory = path.resolve(values.directory ?? process.cwd());
-    if (command === 'backup') print(`Copied to ${await backupDatabase(store.db, path.resolve(argument ?? fail('Give the file to write')))}`);
+    if (command === 'backup' && values.daily !== undefined) {
+      await planBackups(store, path.resolve(values.daily));
+      print(`Today's copy is ${await backupDaily(store)}. The servers make one every day and keep the last 7.`);
+    } else if (command === 'backup') print(`Copied to ${await backupDatabase(store.db, path.resolve(argument ?? fail('Give the file to write')))}`);
     else if (command === 'import') importAll(store, argument, values.directory && directory, values['dry-run']);
     else if (command === 'erase') await erase(store, argument, directory, values.session);
     else if (command === 'hook') hook(store);

@@ -1,7 +1,7 @@
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { backup, DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 
 const APPLICATION_ID = 0x4d4d4350;
 const SQLITE_BUSY = 5;
@@ -214,24 +214,4 @@ export function openStore(explicit) {
       : 'The database is from a newer version of this server', 'SCHEMA_INCOMPATIBLE');
   }
   return new Store(db);
-}
-
-export async function backupDatabase(db, target) {
-  if (!path.isAbsolute(target)) fail('The backup path must be absolute');
-  try {
-    closeSync(openSync(target, 'wx', 0o600));
-  } catch (error) {
-    if (error.code === 'EEXIST') fail(`${target} already exists. Nothing was written.`, 'FILE_EXISTS');
-    throw error;
-  }
-  await backup(db, target);
-  chmodSync(target, 0o600);
-  const copy = new DatabaseSync(target);
-  try {
-    const check = copy.prepare('PRAGMA integrity_check').get().integrity_check;
-    if (check !== 'ok') fail(`The backup at ${target} is damaged: ${check}`, 'DATABASE_ERROR');
-  } finally {
-    copy.close();
-  }
-  return target;
 }

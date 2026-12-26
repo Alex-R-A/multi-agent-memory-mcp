@@ -1,4 +1,5 @@
-import { ABOUT_LIMIT, backupDatabase, connect, fail, MemoryError, SCHEMA, SCHEMA_VERSION, Store } from './database.js';
+import { backupDatabase } from './backup.js';
+import { ABOUT_LIMIT, connect, fail, MemoryError, SCHEMA, SCHEMA_VERSION, Store } from './database.js';
 import { save } from './items.js';
 import { clip, firstLine } from './text.js';
 

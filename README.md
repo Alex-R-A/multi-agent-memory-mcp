@@ -107,8 +107,9 @@ the secrets are lost.
 ## Good to know
 
 - This is an early version. It has been tested on macOS only.
-- Backups are not automatic. `node src/cli.js backup FILE` makes a checked copy,
-  also while agents are working.
+- Everything is in one file, so turn on the daily backup:
+  `node src/cli.js backup --daily FOLDER`, best on another disk. [Usage](docs/Memory%20MCP%20Usage.md#backups)
+  explains how to restore one.
 - Folders and personal items keep results relevant. They are not a security
   barrier, since every program under your account can open the file.
 - Moving a project folder leaves its items at the old path.
