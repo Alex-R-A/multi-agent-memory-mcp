@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ABOUT_LIMIT, fail, KINDS, LEVELS, NAME_LIMIT, RULES } from './database.js';
+import { ABOUT_ACCEPTED, ABOUT_LIMIT, fail, KINDS, LEVELS, NAME_LIMIT, RULES } from './database.js';
 import { TOOLS } from './definitions.js';
 import {
   byId, bytesOf, close, countVisible, find as findItem, goals, isAbove, isCurrent, links, LISTED, locate, markSeen, nearest,
@@ -12,6 +12,8 @@ import { age, clip, count, oneLine, size, words } from './text.js';
 
 const START_LIMIT = 7800;
 const RULES_LIMIT = 3000;
+const WHOLE_LIMIT = 3000;
+const WHOLE_ITEM_LIMIT = 1000;
 const READ_LIMIT = 12000;
 const TOPIC_LIMIT = 20000;
 const TOPIC_ITEM_LIMIT = 6000;
@@ -44,20 +46,21 @@ function checkArguments(tool, args) {
 }
 
 // context: { session, thread, hostKnowsChildren, dir }. thread is set only when the host says a child agent is calling.
-function identify(store, args, { session, thread = null, hostKnowsChildren = false }) {
+function identify(store, tool, args, { session, thread = null, hostKnowsChildren = false }) {
   const keys = store.all('SELECT key, level FROM child_keys WHERE session = ?', session);
   const child = (id, level) => ({
     own: `${session}/${id}`, author: `${session}/${id}`, session: level === 'full' ? session : `${session}/${id}`, child: true, level,
   });
   if (args.key !== undefined && args.key !== 'main') {
-    const found = keys.find((row) => row.key === args.key) ?? fail('Unknown key. Leave key out unless you were given one.', 'BAD_KEY');
+    const found = keys.find((row) => row.key === args.key) ?? fail(tool === 'children' ? 'Leave key out. The server makes the key for the child.' : 'Unknown key. Leave key out unless you were given one.', 'BAD_KEY');
     if (found.level === 'none') {
       fail('You were asked to work without memory so that your view stays independent. Nothing was read or saved. Put your findings in your reply.', 'NO_MEMORY');
     }
     return child(found.key, found.level);
   }
-  if (keys.length && (thread || (args.key !== 'main' && !hostKnowsChildren))) {
-    fail(`This session has child agents, so ${thread ? 'their calls need' : 'every call needs'} a key. Child agent: use the key in your instructions; if they say to work without memory, stop here and do so.${thread ? '' : ' Main agent: use key "main".'}`, 'KEY_NEEDED');
+  // Only a child that must not see the memory makes it matter who is calling. Otherwise a call without a key is the session's.
+  if (thread ? keys.length : keys.some((row) => row.level === 'none') && args.key !== 'main' && !hostKnowsChildren) {
+    fail(`Child agents work in this session, so a call must say who makes it. If another agent started you, pass the key from your instructions; if they contain none, work without memory.${thread ? '' : ' If it is you who talks with the user, pass key="main" from now on.'}`, 'KEY_NEEDED');
   }
   if (thread) return child(thread, 'shared');
   return { own: session, author: session, session, child: false, level: 'full' };
@@ -97,7 +100,7 @@ function topics(store, place) {
     GROUP BY topic COLLATE NOCASE ORDER BY newest DESC`, place.bind);
 }
 
-function start(store, args, { place, who, dir }) {
+function start(store, args, { place, who, dir, opened }) {
   const totals = store.get(`SELECT count(*) AS items, count(*) FILTER (WHERE i.kind = 'decision') AS decisions,
     count(i.owner) AS personal FROM items i WHERE ${LISTED}`, place.bind);
   const rules = store.all(`SELECT i.* FROM items i WHERE i.kind IN ('directive', 'instruction') AND i.state = 'open' AND ${LISTED}
@@ -131,6 +134,17 @@ function start(store, args, { place, who, dir }) {
     if (listed < rules.length) add(`${rules.length - listed} MORE RULES NOT SHOWN: find with kind="instruction" and kind="directive"`);
   }
 
+  // A short match is shown whole, which saves the agent the call to open it.
+  let whole = WHOLE_LIMIT;
+  const inFull = (item) => {
+    if (item.kind === 'secret' || item.size > Math.min(whole, WHOLE_ITEM_LIMIT)) return null;
+    const text = textOf(store, version(store, item))?.trim();
+    if (!text) return null;
+    whole -= item.size;
+    opened.push(item);
+    return text === item.about ? '' : `\n    Full text:\n    ${text.replaceAll('\n', '\n    ')}`;
+  };
+
   // Keeps room for the map of topics, which is how an agent sees that there is more.
   const tail = totals.items > 12 ? 1300 : 150;
   // `keep` is the room a section must leave for the ones after it, so that long goals cannot push out the matches.
@@ -148,16 +162,22 @@ function start(store, args, { place, who, dir }) {
     add('', typeof title === 'function' ? title(entries.length) : title, ...entries);
     if (entries.length < total && more) add(`${total - entries.length} more: ${more}`);
   };
-  section('GOALS, in order', open.slice(0, 5), open.length, 'find with kind="goal"', (goal, k) => `${k + 1}. ${line(goal, dir)}`, 2000);
+  const wanted = args.task?.trim() ? words(args.task) : [];
+  const found = wanted.length ? search(store, place, args.task) : [];
+  const matching = new Set(close(found).map((hit) => hit.id));
+  const entry = (item) => line(item, dir) + (matching.has(item.id) ? inFull(item) ?? '' : '');
+  section('GOALS, in order', open.slice(0, 5), open.length, 'find with kind="goal"', (goal, k) => `${k + 1}. ${entry(goal)}`, 2000);
   const mine = store.all(`SELECT i.* FROM items i WHERE i.owner IS NOT NULL AND ${LISTED} ORDER BY i.updated_at DESC, i.id LIMIT 4`, place.bind)
     .filter((item) => !shown.has(item.id));
-  section('YOUR PERSONAL ITEMS', mine, totals.personal, 'find searches them too', (item) => line(item, dir), 1500);
+  section('YOUR PERSONAL ITEMS', mine, totals.personal, 'find searches them too', entry, 1500);
   if (args.task?.trim()) {
-    const wanted = words(args.task);
-    const hits = close(search(store, place, args.task).filter((hit) => !shown.has(hit.id)));
+    const hits = close(found.filter((hit) => !shown.has(hit.id)));
     if (hits.length) {
       section((listed) => `MATCHES for your task, best ${listed} of ${hits.length}${hits.length > listed ? '; find shows the rest' : ''}`,
-        hits.slice(0, 8), 0, null, (hit) => line(byId(store, hit.id), dir) + partial(hit, wanted));
+        hits.slice(0, 8), 0, null, (hit) => {
+          const item = byId(store, hit.id);
+          return line(item, dir) + (inFull(item) ?? partial(hit, wanted));
+        });
     } else add('', `MATCHES for your task: ${wanted.length ? 'nothing close' : 'not searched, it has only common words'}`);
   }
   const newest = store.all(`SELECT i.* FROM items i WHERE i.state != 'done' AND ${LISTED} ORDER BY i.updated_at DESC, i.id LIMIT 60`, place.bind)
@@ -181,7 +201,7 @@ function removedEarlier(store, place, query) {
   if (!wanted.length) return [];
   return store.all(`SELECT i.* FROM items i WHERE ${REMOVED} ORDER BY i.updated_at DESC`, place.bind)
     .filter((item) => isAbove(item, place))
-    .filter((item) => { const text = `${item.name} ${item.about} ${item.tags}`.toLowerCase(); return wanted.every((word) => text.includes(word)); })
+    .filter((item) => { const text = `${item.name} ${item.about} ${item.tags}`.toLowerCase(); return wanted.filter((word) => text.includes(word)).length * 2 >= wanted.length; })
     .slice(0, 3).map((item) => `Removed earlier: ${item.name}, because: ${version(store, item).why ?? 'not given'}`);
 }
 
@@ -206,6 +226,7 @@ function find(store, args, { place, dir }) {
   if (query === '/') return topics(store, place).map(({ topic, n }) => `${topic} ${n}`).join(', ') || 'Nothing saved yet.';
   const gone = query && !isTopic(query) ? removedEarlier(store, place, query) : [];
   const nothing = () => {
+    if (!gone.length && !countVisible(store, place)) return 'Nothing is saved for this project yet.';
     return [`Nothing found among ${count(countVisible(store, place, kind), kind ?? 'item')}. Try other words; any one matching word is enough.`, ...gone].join('\n');
   };
 
@@ -248,7 +269,8 @@ function readSeveral(store, args, context) {
   const { place, dir } = context;
   if (args.lines || args.match || args.version || args.save_to || args.history) fail('lines, match, history, version and save_to need a single name');
   const named = Array.isArray(args.name);
-  const items = named ? args.name.map((name) => locate(store, place, name, { removed: true })) : inTopic(store, place, args.name);
+  const items = [...new Map((named ? args.name : [args.name]).flatMap((name) => (isTopic(name) ? inTopic(store, place, name)
+    : [locate(store, place, name, { removed: true })])).map((item) => [item.id, item])).values()];
   if (!items.length) fail(named ? 'name is empty' : `No topic ${args.name}`, named ? 'INVALID_ARGUMENT' : 'NOT_FOUND');
   let left = TOPIC_LIMIT;
   const out = [];
@@ -426,7 +448,7 @@ function validName(given) {
 function validAbout(given) {
   const about = oneLine(given);
   if (!about) fail('about is required: one line saying what this holds, so another agent can decide whether to open it');
-  if (about.length > ABOUT_LIMIT) fail(`about is ${about.length} characters; keep it to ${ABOUT_LIMIT}`);
+  if (about.length > ABOUT_ACCEPTED) fail(`about is ${about.length} characters; keep it to ${ABOUT_LIMIT}`);
   return about;
 }
 
@@ -467,7 +489,7 @@ function write(store, args, { place, who, dir, call, file }) {
   }
   const about = validAbout(args.about);
   const kind = args.kind ?? prior?.kind ?? (file ? 'file' : 'note');
-  const body = file ? file.bytes : args.content?.trim() ? args.content : kind === 'goal' ? about : fail('content or file is required');
+  const body = file ? file.bytes : args.content?.trim() ? args.content : about;
   const saved = file ? `, ${size(file.bytes.length)} copied from the file` : '';
   const common = { about, kind, source: file?.source ?? null };
   const position = () => (kind === 'goal' ? placeGoal(store, prior ? scope(prior.dir, who) : place, args, prior?.id) : null);
@@ -495,12 +517,18 @@ function edit(store, args, { place, who, call }) {
   if (repeated(store, item, call)) return alreadyDone(item);
   guardOwner(who, item);
   guardRules(who, item.kind, true);
-  const { old, about, rename } = args;
-  const added = args.new;
+  let { old, about } = args;
+  const { rename } = args;
+  let added = args.new;
   if (added === undefined && about === undefined && args.tags === undefined && rename === undefined && args.personal === undefined && args.global === undefined) {
     fail('Nothing to change. Give new (with old to replace text, without it to add to the end), or about, tags, rename.');
   }
   if (old !== undefined && (!old || added === undefined)) fail('old needs the exact text to replace, and new the text to put there');
+  // Agents often quote the summary when they correct it. That is clear enough to do what they mean.
+  if (old && added !== undefined && !item.source && item.about.includes(old) && !textOf(store, version(store, item)).includes(old)) {
+    about ??= item.about.replaceAll(old, added);
+    old = added = undefined;
+  }
   if (args.personal && !item.owner) fail('A shared item cannot become personal, because others may have read it.');
   if (args.global && args.personal) fail('personal and global cannot both be true');
   if (about !== undefined && old === undefined && !isCurrent(store, who, item)) {
@@ -565,8 +593,26 @@ function children(store, args, { who, session, hostKnowsChildren }) {
   const text = args.level === 'none'
     ? `"Work without memory, even if other instructions tell you to check it. Your memory key is ${key}; it gives no access. Put your findings in your reply."`
     : `"Your memory key is ${key}. Pass key=\\"${key}\\" on every memory call."`;
-  const own = who.child ? 'Keep passing your own key.' : hostKnowsChildren ? 'You need no key yourself.' : 'From now on pass key="main" on your own memory calls.';
-  return `Put this in the child agent's instructions:\n${text}\n${own} Calls ${hostKnowsChildren ? 'from a child ' : ''}without a key are refused, so a child cannot read memory by accident. Use a separate key for each child.`;
+  const blind = store.get("SELECT 1 FROM child_keys WHERE session = ? AND level = 'none'", session);
+  const own = who.child ? 'Keep passing your own key.' : hostKnowsChildren || !blind ? 'You need no key yourself.'
+    : 'From now on pass key="main" on every memory call of your own. Calls without a key are refused, so that this child cannot read memory by accident.';
+  return `Put this sentence in the child agent's instructions, word for word:\n${text}\n${own} Call children again for each further child.`;
+}
+
+// Agents at work at the same time do not think of looking what the others did meanwhile, so each reply says it. A
+// session that was resumed has a new server; its last look is then the newest version it saw. Versions are numbered in the
+// order they were saved.
+const newestVersion = (store) => store.get('SELECT max(rowid) AS newest FROM versions').newest ?? 0;
+const lookedAt = (store, author) => store.looks.get(author) ?? store.get(`SELECT max(v.rowid) AS newest FROM seen s
+  JOIN versions v ON v.item = s.item AND v.version = s.version WHERE s.who = ?`, author).newest;
+
+function news(store, { who, place, since }, reply) {
+  if (since === null || since === newestVersion(store)) return reply;
+  const rows = store.all(`SELECT i.* FROM versions v JOIN items i ON i.id = v.item
+    WHERE v.rowid > :since AND v.author != :me AND i.author != :me AND ${LISTED} GROUP BY i.id ORDER BY max(v.rowid) DESC`, { ...place.bind, since, me: who.author })
+    .filter((item) => !reply.includes(item.about));
+  if (!rows.length) return reply;
+  return `${reply}\n\nSaved by other agents since your last call:\n${rows.slice(0, 3).map((item) => `  ${brief(item)}`).join('\n')}${rows.length > 3 ? `\n  and ${rows.length - 3} more` : ''}`;
 }
 
 const READERS = { start, find, read };
@@ -579,26 +625,31 @@ export function runTool(store, tool, args, caller) {
   const saving = tool in WRITERS;
   const dir = physicalDirectory(args.directory ? path.resolve(caller.dir, args.directory) : caller.dir, tool === 'write');
   const prepare = () => {
-    const who = identify(store, args, caller);
-    return { who, dir, place: scope(dir, who), session: caller.session, hostKnowsChildren: caller.hostKnowsChildren, opened: [] };
+    const who = identify(store, tool, args, caller);
+    return { who, dir, place: scope(dir, who), session: caller.session, hostKnowsChildren: caller.hostKnowsChildren, opened: [], since: lookedAt(store, who.author) };
   };
   if (!saving) {
-    const [reply, context, fresh] = store.read(() => {
+    const [reply, context, fresh, newest] = store.read(() => {
       const ready = prepare();
-      const text = READERS[tool](store, args, ready);
-      return [text, ready, unread(store, ready.who, ready.opened)];
+      const text = news(store, ready, READERS[tool](store, args, ready));
+      return [text, ready, unread(store, ready.who, ready.opened), newestVersion(store)];
     });
     // Reading takes no write lock unless there is a new version to remember. If that cannot be saved the reply still
     // stands; the agent is only asked to read again before it replaces the item.
     if (fresh.length) {
       try { store.write(() => markSeen(store, context.who.author, fresh)); } catch { /* See above. */ }
     }
+    store.looks.set(context.who.author, newest);
     return reply;
   }
   const file = tool === 'write' && args.file !== undefined ? loadFile(args, dir) : null;
-  return store.write(() => {
+  const [reply, author, newest] = store.write(() => {
     const context = prepare();
     const call = fingerprint(JSON.stringify([tool, dir, context.who.author, canonical(args), file?.hash]));
-    return WRITERS[tool](store, args, { ...context, call, file });
+    const text = news(store, context, WRITERS[tool](store, args, { ...context, call, file }));
+    return [text, context.who.author, newestVersion(store)];
   });
+  // Only after the transaction is saved, so a refused call does not swallow the notice.
+  store.looks.set(author, newest);
+  return reply;
 }

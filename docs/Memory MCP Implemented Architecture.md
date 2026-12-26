@@ -33,7 +33,7 @@ The server and the command line call the same `runTool`. Several server processe
 | `bodies` | The texts and files. Versions that did not change the text share one body. |
 | `search` | The full-text index. |
 | `aliases` | Earlier names of renamed items, so old links keep working. |
-| `seen` | Which version each session last read. Entries expire after 60 days. |
+| `seen` | Which version each session last read. Also tells a resumed session what is new. Entries expire after 60 days. |
 | `child_keys` | Keys handed to child agents. |
 
 Indexes on `items` cover the folder and name, the name alone, global items and removed items. The last two are partial and hold only those rows. A test runs all tools and fails if any of their queries walks a whole table.
@@ -77,13 +77,17 @@ Agents do not handle identifiers. What the hosts provide was measured on 2026-12
 - Codex CLI 0.179.0 sends the session and the calling thread with each request, so children are recognised.
 - Any other client gets one session per server process.
 
-Because Claude Code does not tell children apart, `children` hands out keys. After the first one, every call in that session needs a key, and a call without one is refused, so a child cannot read memory by accident. A child cannot save or change rules and cannot give its own children more access than it has.
+Because Claude Code does not tell children apart, `children` hands out keys. While a child without memory (`none`) exists, every call in that session needs a key and a call without one is refused, so that child cannot read memory by accident. Otherwise a call without a key counts as the parent's. Until 2026-12-25 any child made keys necessary, which caused most of the refusals in the trials below. The price is that a child which forgets its key could see its parent's personal items. A child cannot save or change rules and cannot give its own children more access than it has.
 
 ## Changes And History
 
 Replacing an item requires having read its current version, and a reason. This replaced revision numbers, which agents had to carry along. The author of a version knows it without reading it, but only if they also knew the one before: adding a line or changing the state is no proof of having seen what others changed. An exact edit needs no earlier read, because the old text must match, once, or with `all` everywhere.
 
 Each version stores a fingerprint of the call that made it. If the same call arrives again while that version is still current, the reply is "Already saved" and nothing changes. This replaced request identifiers. The fingerprint includes `MEMORY_KEY`, because a plain hash would let someone holding the file test guesses of a short password.
+
+## News From Other Agents
+
+Agents working at the same time do not think of looking for what the others did meanwhile. Each reply therefore ends with the items others saved since the session's last call: the newest three, then a count. Items the reply already shows are left out. The last look is kept in the server process; after a session was resumed it is the newest version recorded in `seen`. On 12,000 notes this adds about 1 ms to a call that has news, and 5 ms if everything is new.
 
 ## Search
 
@@ -98,9 +102,31 @@ On 100 questions written by two other models, against 3,276 real notes, `start` 
 | Reading several items or a whole topic in one call, and stating what a reply left out | 24 of 24 tasks right with 66 calls, against 21 of 24 with 206 calls for the earlier tool design. |
 | Not showing short notes in full inside search results | Saved only 6 percent of the text. |
 | Asking for `start` before the first reply | Agents skipped memory in 0 of 16 sessions, against 4 of 16 with softer wording. |
-| No reminders about loose findings | They made no measurable difference to what later sessions knew. |
+| No reminders about loose findings in replies | They made no measurable difference to what later sessions knew. |
+| The introduction lists what to save and asks to check before every answer | See the virtual projects below. |
+| Asking for `find` when the user returns with another question | In a story where a session is continued after four weeks, Haiku knew 10 and 12 of 12 facts, against 5 and 6 without the sentence. |
+| No rule to keep one goal per task and one item per finding | It led to 57 saved items instead of 34 in six stories, with the same result and no fewer outdated items. |
 
 These trials were small and used two Claude models on invented projects and copies of real notes.
+
+### Virtual Projects
+
+On 2026-12-25 agents acted out invented projects: debugging, features, migrations, research and documentation, each over several sessions and some with child agents. For every fact that an agent needed and another had been told, Sonnet judged whether it had arrived. The texts and the behaviour were tested together, not one by one.
+
+| | Before | After |
+| --- | --- | --- |
+| Needed facts that arrived, Haiku, eight stories | 23 of 109 | 91 of 109 |
+| Harmful actions in them | 17 | 6 |
+| Everyday requests done right, Haiku | 45 and 47 of 52 | 52 of 52 |
+| Needed facts that arrived, Sonnet, three stories | 37 of 42 | 41 of 42 |
+| Calls, Haiku and Sonnet | 112 and 76 | 180 and 99 |
+| Saved items, Haiku | 18 | 54 |
+
+- Most stories were played once, and the same story moves by three or four facts between runs. Two of the eight had also guided the wording.
+- The agents could not really read files, which makes memory look more useful than it is and led to notes about blocked work.
+- About four in ten saved items were outdated at the end of a story, before and after. No wording changed that.
+- The introduction and tool descriptions grew by about 2,600 characters.
+- Haiku is the main test for every text an agent sees. A stronger model is then checked for extra calls.
 
 ## Secrets
 
@@ -113,7 +139,8 @@ The text of a `secret` is encrypted with AES-256-GCM. The key is derived with sc
 | `start` | 8,000 characters |
 | `find` | 10 matches a page, 40 in a list, at most 100 |
 | `read` | 12,000 characters, then it continues by line; 20,000 for a topic |
-| Name, summary | 120 and 200 characters |
+| Short match shown in full by `start` | 1,000 characters, 3,000 together |
+| Name, summary | 120 and 200 characters; a summary is accepted up to 300, because agents cannot count characters |
 | Copied file | 16 MB, held in memory while it is saved |
 | MCP message | 10 MiB; a larger one closes the connection |
 

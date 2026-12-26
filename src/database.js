@@ -13,6 +13,8 @@ export const STATES = ['open', 'working', 'done', 'doubtful', 'removed'];
 export const LEVELS = ['none', 'shared', 'full'];
 export const NAME_LIMIT = 120;
 export const ABOUT_LIMIT = 200;
+// Agents cannot count characters, so a summary somewhat over the stated limit is accepted.
+export const ABOUT_ACCEPTED = 300;
 
 const list = (values) => values.map((value) => `'${value}'`).join(', ');
 
@@ -103,6 +105,9 @@ function databaseError(error) {
 }
 
 export class Store {
+  // What each session had seen at its last call, by author. See news in tools.js.
+  looks = new Map();
+
   #statements = new Map();
 
   constructor(db) { this.db = db; }

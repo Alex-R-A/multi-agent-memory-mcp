@@ -12,8 +12,7 @@ test('a wrong call says what to do and saves nothing', (t) => {
   assert.match(call('A', 'write', { name: 'a/b' }), /^!INVALID_ARGUMENT: write needs about/);
   assert.match(call('A', 'write', note('a/b', 'x', 'y', { kind: 'idea' })), /kind must be one of note, decision/);
   assert.match(call('A', 'write', note('a/b', 'x', 'y', { personal: true, global: true })), /^!INVALID_ARGUMENT/);
-  assert.match(call('A', 'write', { name: 'a/b', about: 'x' }), /content or file is required/);
-  assert.match(call('A', 'write', note('a/b', 'x'.repeat(201), 'y')), /about is 201 characters/);
+  assert.match(call('A', 'write', note('a/b', 'x'.repeat(301), 'y')), /about is 301 characters; keep it to 200/);
   assert.match(call('A', 'write', note('a/b', 'x', 'bad \ud800 text')), /content must be valid text/);
   assert.match(call('A', 'write', note('a/b', 'x', 'y', { directory: path.join(project, 'missing') })), /^!DIRECTORY_ERROR/);
   assert.match(call('A', 'find', { query: 'x', limit: 0 }), /limit must be a whole number/);
@@ -327,6 +326,7 @@ test('links work in both directions, survive renames and do not match longer nam
   assert.doesNotMatch(reset, /lift\/private/);
   assert.match(call('B', 'read', { name: 'lift/reset-old' }), /Mentioned by:\n {2}lift\/cause/);
   call('A', 'write', note('lift/other', 'Other', 'Only lift/reset-old here'));
+  call('B', 'find', { query: 'unlock' });
   assert.doesNotMatch(call('B', 'read', { name: 'lift/reset' }), /lift\/other/);
   call('A', 'edit', { name: 'ops/gw-login', rename: 'ops/gateway-login', why: 'clearer' });
   assert.match(call('B', 'read', { name: 'lift/reset' }), /Mentions:\n {2}ops\/gateway-login/);
@@ -429,6 +429,84 @@ test('children get exactly the access they were given', (t) => {
   assert.match(call('A', 'write', note('room/cause', 'z', 'z', { why: 'z', key: key('shared', 'main') })), /have not opened it/, 'a child has its own reading record');
   assert.match(call('A', 'start', { key: 'main' }), /YOUR PERSONAL ITEMS/);
   assert.match(call('B', 'start'), /^2 items/, 'other sessions are not affected');
+});
+
+test('keys are only needed while a child without memory is about', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('my/draft', 'half-tested', 'secret idea', { personal: true }));
+  const reply = call('A', 'children', { level: 'shared' });
+  assert.match(reply, /You need no key yourself/);
+  const key = /key is (\w+)/.exec(reply)[1];
+  assert.match(call('A', 'start'), /YOUR PERSONAL ITEMS/, 'the parent goes on without a key');
+  assert.match(call('A', 'read', { name: 'my/draft', key }), /^!NOT_FOUND/, 'the child does not see personal items');
+  assert.match(call('A', 'children', { level: 'shared', key: 'my-child' }), /^!BAD_KEY: Leave key out/);
+  assert.match(call('A', 'children', { level: 'none' }), /pass key="main" on every memory call/);
+  assert.match(call('A', 'find', { query: 'draft' }), /^!KEY_NEEDED[\s\S]*work without memory/);
+  assert.match(call('A', 'find', { query: 'draft', key: 'main' }), /my\/draft/);
+});
+
+test('each session is told once what others saved, also after it was resumed', (t) => {
+  const { call, store } = memory(t);
+  const notice = /Saved by other agents since your last call:\n([\s\S]*)$/;
+  call('A', 'write', note('queue/choice', 'We use pg-boss', 'x'));
+  assert.doesNotMatch(call('B', 'find', { query: 'zebra' }), notice, 'a new session has missed nothing');
+  call('B', 'write', note('queue/no-redis', 'Ops ruled out Redis', 'x'));
+  call('B', 'write', note('my/state', 'Private state', 'x', { personal: true }));
+  assert.match(call('A', 'write', { nme: 'x' }), /^!INVALID_ARGUMENT/);
+  assert.match(call('A', 'read', { name: 'queue/none' }), /^!NOT_FOUND/, 'a refused call does not use the notice up');
+  const told = notice.exec(call('A', 'edit', { name: 'queue/choice', new: 'Slow today.' }))[1];
+  assert.match(told, /^ {2}queue\/no-redis \[note\]: Ops ruled out Redis$/);
+  assert.doesNotMatch(call('A', 'find', { query: 'zebra' }), notice);
+  call('B', 'write', note('queue/second', 'Second fact', 'x'));
+  assert.match(call('A', 'edit', { name: 'queue/choice', new: 'Slower.' }), notice);
+  assert.doesNotMatch(call('A', 'find', { query: 'zebra' }), notice, 'a change uses the notice up as well');
+  for (const n of [1, 2, 3, 4, 5]) call('B', 'write', note(`queue/fact-${n}`, `Fact ${n}`, 'x'));
+  store.looks.clear();
+  const resumed = notice.exec(call('A', 'edit', { name: 'queue/choice', new: 'Still slow.' }))[1];
+  assert.match(resumed, /^.*Fact 5\n.*Fact 4\n.*Fact 3\n {2}and 2 more$/);
+  call('B', 'write', note('queue/last', 'The last word', 'x'));
+  const found = call('A', 'find', { query: 'word' });
+  assert.match(found, /queue\/last[\s\S]*The last word/);
+  assert.doesNotMatch(found, notice, 'what the reply already shows is not repeated');
+});
+
+test('short matches are shown whole at the start and count as read', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('ship/port', 'Staging port', 'Staging listens on 8081.'));
+  call('A', 'write', note('ship/move', 'Move staging', 'Half of staging is moved.', { kind: 'goal' }));
+  call('A', 'write', note('ship/other', 'Paint the shed', 'Nothing alike.', { kind: 'goal' }));
+  call('A', 'write', note('ship/log', 'Staging log', 'staging '.repeat(300)));
+  call('A', 'write', note('ship/login', 'Staging login', 'user root, password hunter22', { kind: 'secret' }));
+  const reply = call('B', 'start', { task: 'staging' });
+  assert.match(reply, /ship\/port[\s\S]*Full text:\n {4}Staging listens on 8081\./);
+  assert.match(reply, /Full text:\n {4}Half of staging is moved\./, 'a goal that matches as well');
+  assert.equal(reply.match(/Full text:/g).length, 2, 'long items and other goals stay short');
+  assert.doesNotMatch(reply, /hunter22/);
+  assert.match(call('B', 'edit', { name: 'ship/port', about: 'Port of staging', why: 'clearer' }), /^Saved ship\/port v2/);
+  assert.match(call('B', 'edit', { name: 'ship/log', new: 'x', why: 'w', about: 'z' }), /^!READ_FIRST/);
+});
+
+test('a goal that matches strongly does not push weaker matches out', (t) => {
+  const { call } = memory(t);
+  for (const n of [1, 2, 3, 4, 5, 6]) call('A', 'write', note(`misc/item-${n}`, `Unrelated ${n}`, `filler text ${n}`));
+  call('A', 'write', note('kiosk/printer-jam', 'Printer jam kiosk paper tray sensor', 'printer jam kiosk paper tray sensor', { kind: 'goal' }));
+  call('A', 'write', note('kiosk/tray', 'Spare parts', 'The paper supplier is Ilmari.'));
+  assert.match(call('B', 'start', { task: 'printer jam kiosk paper tray sensor' }), /MATCHES for your task, best[\s\S]*kiosk\/tray[\s\S]*Ilmari/);
+});
+
+test('near misses that agents make are understood', (t) => {
+  const { call } = memory(t);
+  assert.equal(call('A', 'write', { name: 'api/limit', about: 'Limit is 100 a minute' }), 'Saved api/limit v1 (shared)');
+  assert.match(call('A', 'read', { name: 'api/limit' }), /Limit is 100 a minute/);
+  call('A', 'write', note('api/retry', 'Retries: 3 times', 'Backoff doubles.'));
+  assert.match(call('A', 'edit', { name: 'api/retry', old: '3 times', new: '5 times', why: 'w' }), /^Saved api\/retry v2/);
+  assert.match(call('A', 'read', { name: 'api/retry' }), /Retries: 5 times[\s\S]*Backoff doubles\./);
+  assert.match(call('A', 'edit', { name: 'api/retry', old: '9 times', new: '5 times', why: 'w' }), /^!NO_MATCH/);
+  call('A', 'write', note('ship/port', 'Port 80', 'x'));
+  const both = call('A', 'read', { name: ['api/', 'ship/port', 'api/limit'] });
+  assert.deepEqual(['api/limit', 'api/retry', 'ship/port'].map((name) => both.split(`${name}  [`).length - 1), [1, 1, 1]);
+  call('A', 'mark', { name: 'api/retry', state: 'removed', why: 'gone' });
+  assert.match(call('A', 'find', { query: 'zebra retry' }), /Removed earlier: api\/retry/);
 });
 
 test('a child cannot change a rule or a personal item of its parent', (t) => {

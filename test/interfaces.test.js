@@ -22,7 +22,7 @@ test('the server lists seven tools, explains itself and answers in plain text', 
   const space = workspace(t);
   createDatabase(space.database);
   const { ready, request, call } = mcp(t, space.database, { cwd: space.project });
-  assert.match((await ready).instructions, /^Memory shared by every agent.*Before your first reply in a session, call start/);
+  assert.match((await ready).instructions, /^Memory shared by every agent[\s\S]*Before your first reply in a session, call start/);
   const { result } = await request('tools/list', {});
   assert.deepEqual(result.tools.map((tool) => tool.name), ['start', 'find', 'read', 'write', 'edit', 'mark', 'children']);
   assert.deepEqual(result.tools.map((tool) => tool.inputSchema), Object.values(TOOLS).map((tool) => tool.input));

@@ -73,9 +73,9 @@ The window was made small for this, so each compaction happened at about 35,000 
 
 | Tool | Use |
 | --- | --- |
-| `start` | Rules to follow, open goals, items that match the task, newest items and a map of topics. At most 8,000 characters. |
+| `start` | Rules to follow, open goals, items that match the task, newest items and a map of topics. Short matches are shown in full. At most 8,000 characters. |
 | `find` | Search names, summaries, tags and full text. `booking/` lists a topic, `/` lists all topics, `kind` filters. |
-| `read` | Open one item, several, or a whole topic. Shows linked items, earlier versions and the reasons for changes. |
+| `read` | Open one item, several, whole topics, or a mix of them. Shows linked items, earlier versions and the reasons for changes. |
 | `write` | Save a new item, copy a file into memory, or replace an item. |
 | `edit` | Change part of an item, its summary, tags or name, or share a personal item. |
 | `mark` | Set the state (open, working, done, doubtful, removed) or move a goal. |
@@ -87,9 +87,11 @@ An item belongs to a folder. It is seen from that folder, from every folder insi
 
 Changing something that exists needs a reason, which is kept in its history. An agent cannot replace an item that another agent changed unless it has read the current version, even if it made a small change of its own in between. Nothing is lost by `removed`: the history stays and `mark` can bring the item back.
 
+A reply ends with what other agents saved since the session's last call, at most three items and a count of the rest. An agent that makes no call is not told.
+
 ### Child Agents
 
-The parent calls `children` and puts the returned text into the child's instructions. With `none`, the child is told to work without memory and its key opens nothing. In Claude Code the server cannot tell a child from its parent, so after the first `children` call every call in that session needs a key; the parent uses `main`. Codex identifies its child agents, so there the parent needs no key. A child without one sees shared items only, and is refused once the parent has handed out a key.
+The parent calls `children` and puts the returned text into the child's instructions. With `none`, the child is told to work without memory and its key opens nothing. In Claude Code the server cannot tell a child from its parent. Once a child with `none` exists, every call in that session therefore needs a key, and the parent uses `main`. Without such a child the parent needs no key, and a child that forgets its key counts as the parent, so it could see the parent's personal items. Codex identifies its child agents, so there the parent needs no key. A child without one sees shared items only, and is refused once the parent has handed out a key.
 
 ## Command Line
 
