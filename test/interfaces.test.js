@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { createDatabase, openStore } from '../src/database.js';
-import { TOOLS } from '../src/definitions.js';
+import { TOOLS, VERSION } from '../src/definitions.js';
 import { environment, mcp, repository, workspace } from './helpers.js';
 
 const cli = path.join(repository, 'src', 'cli.js');
@@ -19,6 +20,7 @@ const runAsync = (space, args) => new Promise((resolve) => {
 const item = (name, content = 'text') => JSON.stringify({ name, about: `about ${name}`, content });
 
 test('the server lists eight tools, explains itself and answers in plain text', async (t) => {
+  assert.equal(JSON.parse(readFileSync(path.join(repository, 'package.json'), 'utf8')).version, VERSION);
   const space = workspace(t);
   createDatabase(space.database);
   const { ready, request, call } = mcp(t, space.database, { cwd: space.project });

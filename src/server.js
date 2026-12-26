@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 import { CLIENT_INFO_META_KEY, fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { databaseFile, MemoryError, openStore } from './database.js';
-import { INSTRUCTIONS, TOOLS } from './definitions.js';
+import { INSTRUCTIONS, TOOLS, VERSION } from './definitions.js';
 import { failure, record } from './log.js';
 import { runTool } from './tools.js';
 
@@ -53,7 +53,7 @@ try {
   database = databaseFile(values.db);
   store = openStore(values.db);
   serveStdio(() => {
-    const server = new McpServer({ name: 'memoria-maxima-mcp', version: '0.4.0' }, { instructions: INSTRUCTIONS });
+    const server = new McpServer({ name: 'memoria-maxima-mcp', version: VERSION }, { instructions: INSTRUCTIONS });
     for (const [name, { description, input }] of Object.entries(TOOLS)) {
       const annotations = { readOnlyHint: name === 'start' || name === 'find', destructiveHint: false, openWorldHint: false };
       server.registerTool(name, { description, inputSchema: fromJsonSchema(input, accept), annotations }, async (args, context) => {

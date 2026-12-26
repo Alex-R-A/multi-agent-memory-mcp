@@ -160,7 +160,7 @@ test('whoever works on this server is told of tickets and issues at the start, u
   space.call('A', 'start');
   space.call('A', 'write', { nam: 'x' });
   space.call('A', 'feedback', ticket);
-  assert.match(start(repository), /tell the user: 1 open ticket, see find with query="ticket\/"; 1 new issue in its log \(1 misfit\), see: node .*cli\.js log/);
+  assert.match(start(repository), /tell the user: 1 open ticket, see find with query="ticket\/" \(to close one, mark it done and say why\); 1 new issue in its log \(1 misfit\), see: node .*cli\.js log/);
   assert.match(start(path.join(repository, 'src')), /1 open ticket/);
   assert.equal(start(space.project), undefined, 'nobody else is bothered');
   assert.match(cli(space, ['log', '--session', 'A']).stdout, /^1 issue in session A[\s\S]*write \(nam\).*write has no argument nam/);
@@ -168,7 +168,7 @@ test('whoever works on this server is told of tickets and issues at the start, u
   assert.match(cli(space, ['log']).stdout, /1 new since/);
   assert.match(cli(space, ['log']).stdout, /^1 issue in the last 30 days, 0 new/);
   assert.doesNotMatch(start(repository), /issue/);
-  space.call('M', 'mark', { name: 'ticket/read-cuts-long-lines', state: 'done' }, { dir: repository });
+  space.call('M', 'mark', { name: 'ticket/read-cuts-long-lines', state: 'done', why: 'fixed' }, { dir: repository });
   assert.equal(start(repository), undefined);
 });
 
@@ -182,11 +182,32 @@ test('a ticket reaches the folder of this server from any project, and the same 
   const read = () => call('M', 'read', { name: 'ticket/read-cuts-long-lines' }, { dir: repository });
   const text = read();
   for (const part of ['Bug: read cuts long lines', 'expected the whole line', `Filed from ${project} by session A, claude-code 2`, 'It cut mine too', `Filed from ${other}`]) assert.ok(text.includes(part), part);
-  call('M', 'mark', { name: 'ticket/read-cuts-long-lines', state: 'done' }, { dir: repository });
+  const close = { name: 'ticket/read-cuts-long-lines', state: 'done' };
+  assert.match(call('M', 'mark', close, { dir: repository }), /^!INVALID_ARGUMENT: why is required to close a ticket/);
+  assert.match(call('M', 'mark', { ...close, why: 'lines are whole now' }, { dir: repository }), /is now done/);
   call('B', 'feedback', { ...ticket, details: 'It is back.' });
   assert.match(read(), /\[note\][\s\S]*It is back/, 'a ticket that comes back is open again');
   assert.match(call('A', 'feedback', { ...ticket, title: ' ' }), /^!INVALID_ARGUMENT/);
   assert.match(call('A', 'feedback', { ...ticket, kind: 'question' }), /^!INVALID_ARGUMENT/);
+});
+
+test('whoever files something again under another title learns what became of the first ticket', (t) => {
+  const { call } = memory(t, agent);
+  const file = (title) => call('A', 'feedback', { kind: 'feature', title, details: 'I needed it.' });
+  assert.doesNotMatch(file('No last-opened date per item, so stale entries cannot be listed'), /Earlier/);
+  assert.doesNotMatch(file('Cannot show two entries side by side'), /Earlier/, 'another subject');
+  const second = file('No way to see when an item was last opened');
+  assert.match(second, /^Filed as ticket\/no-way[\s\S]*Earlier tickets[^\n]*\n  ticket\/no-last-opened-date\S* \(open\): Feature request: No last-opened date/);
+  const first = /ticket\/no-last-opened\S*/.exec(second)[0];
+  call('M', 'mark', { name: first, state: 'removed', why: 'it would cost a save with every read' }, { dir: repository });
+  assert.match(file('An item does not say when it was last opened'), /\(declined, because: it would cost a save with every read\)/);
+  const again = call('B', 'feedback', { kind: 'feature', title: 'No last-opened date per item, so stale entries cannot be listed', details: 'I needed it too.' });
+  assert.match(again, /^Added to the ticket ticket\/no-last-opened\S*, which existed already \(declined, because: it would cost a save with every read\) and is open again\./);
+  const reopened = call('M', 'read', { name: first }, { dir: repository });
+  assert.match(reopened, /I needed it\.[\s\S]*I needed it too\./);
+  assert.doesNotMatch(reopened, /declined/, 'open again');
+  assert.equal(call('M', 'find', { query: 'ticket/' }, { dir: repository }).split(`${first}  `).length, 2, 'one item, not two of the same name');
+  assert.match(call('M', 'read', { name: 'ticket/no-way-to-see-when-an-item-was-last-opened' }, { dir: repository }), /Perhaps the same as ticket\/no-last-opened[\s\S]*with memory \d+\.\d+\.\d+, code of 20\d\d-/);
 });
 
 test('the server logs what never reaches a tool', async (t) => {
@@ -209,7 +230,7 @@ test('the server recognises Claude Code, and logs when it does not say which ses
   await named.call('start');
   assert.match(await named.call('feedback', ticket), /^Filed/);
   space.call('M', 'start', {}, { dir: repository });
-  assert.match(space.call('M', 'read', { name: 'ticket/read-cuts-long-lines' }, { dir: repository }), /by session S1, claude-code 2\.1\.358\./);
+  assert.match(space.call('M', 'read', { name: 'ticket/read-cuts-long-lines' }, { dir: repository }), /by session S1, claude-code 2\.1\.358, with memory/);
   assert.deepEqual(logOf(space), []);
   await mcp(t, space.database, { cwd: space.project, modernClient }).call('start');
   assert.deepEqual(logOf(space).map(({ issue, host }) => [issue, host]), [['no-session', 'claude-code 2.1.358']]);

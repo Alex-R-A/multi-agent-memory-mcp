@@ -103,7 +103,7 @@ Agents working at the same time do not think of looking for what the others did 
 
 ## Tickets And Log
 
-`feedback` saves a note in the folder of this repository, whatever project the agent works in. There is no table for tickets, because items already have states, history, search and the news for other sessions. The tool works without a key, since a refused key may be what the ticket is about, and it shows nothing of the memory. Its description says that problems of the project belong in `write`; see [the trials](#decisions-backed-by-trials).
+`feedback` saves a note in the folder of this repository, whatever project the agent works in. There is no table for tickets, because items already have states, history, search and the news for other sessions. The tool works without a key, since a refused key may be what the ticket is about, and it shows nothing but other tickets. Those with a similar title are shown with their outcome, because agents give the same wish a new title nearly every time, and the reason for an earlier decision can answer them or bring a better argument. The tickets of Ledger and Agent Chat showed both. Its description says that problems of the project belong in `write`; see [the trials](#decisions-backed-by-trials).
 
 The log has a fixed list of issues in `src/log.js`; [Usage](Memory%20MCP%20Usage.md#tickets-and-log) explains each. Nothing else is written, so an empty log means that none of them happened. How the list was made: every error code, every caught error, every silent limit and every assumption about the hosts was taken from the source, and each was either given an issue or left out for a reason.
 

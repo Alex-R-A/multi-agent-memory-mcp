@@ -56,9 +56,13 @@ function append(database, line) {
 }
 
 // Sessions go on with the code they started with, so an issue can come from a mistake that is already corrected.
-function codeIsOld() {
-  try { return readdirSync(import.meta.dirname).some((name) => statSync(path.join(import.meta.dirname, name)).mtimeMs > performance.timeOrigin); } catch { return false; }
-}
+const codeDate = () => {
+  try { return Math.max(...readdirSync(import.meta.dirname).map((name) => statSync(path.join(import.meta.dirname, name)).mtimeMs)); } catch { return 0; }
+};
+const ownDate = codeDate();
+const codeIsOld = () => codeDate() > ownDate;
+export const localTime = (time) => new Date(time).toLocaleString('sv').slice(0, 16);
+export const CODE_OF = localTime(ownDate);
 
 // The same issue is written once per session and server process, however often it comes back.
 const written = new Set();
@@ -111,8 +115,7 @@ export function freshIssues(database) {
 }
 
 function lineOf({ at, host, session, dir, tool, name, args, ms, code, detail, where, old }, isNew) {
-  const time = new Date(at).toLocaleString('sv').slice(0, 16);
-  return `  ${isNew ? 'NEW ' : ''}${time}  ${tool}${name ? ` ${name}` : ''}${args?.length ? ` (${args.join(', ')})` : ''}${ms === undefined ? '' : `, ${ms} ms`}: ${[code, detail].filter(Boolean).join(': ').replaceAll('\n', ' ')}${where
+  return `  ${isNew ? 'NEW ' : ''}${localTime(at)}  ${tool}${name ? ` ${name}` : ''}${args?.length ? ` (${args.join(', ')})` : ''}${ms === undefined ? '' : `, ${ms} ms`}: ${[code, detail].filter(Boolean).join(': ').replaceAll('\n', ' ')}${where
     ? `\n    at ${where}` : ''}\n    ${host ?? 'unknown host'}, session ${session ?? 'unknown'}, in ${dir}${old ? ', still running older code' : ''}`;
 }
 

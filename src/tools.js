@@ -3,12 +3,12 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileS
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { ABOUT_ACCEPTED, ABOUT_LIMIT, fail, KINDS, LEVELS, NAME_LIMIT, RULES } from './database.js';
-import { TOOLS } from './definitions.js';
+import { TOOLS, VERSION } from './definitions.js';
 import {
   byId, bytesOf, close, countVisible, goals, isAbove, isCurrent, links, LISTED, locate, locateToChange, markSeen, nearest,
   physicalDirectory, PLACE, placeGoal, REMOVED, renamedFrom, save, scope, search, seenVersion, textOf, tidyName, unread, version, VISIBLE,
 } from './items.js';
-import { failure, freshIssues, isStuck, record } from './log.js';
+import { CODE_OF, failure, freshIssues, isStuck, record } from './log.js';
 import { fingerprint, holdsCredential, looksSecret } from './secrets.js';
 import { age, clip, count, oneLine, size, slug, words } from './text.js';
 
@@ -112,7 +112,7 @@ function notice(store) {
     AND state NOT IN ('done', 'removed')`, HOME).n;
   const issues = freshIssues(store.file);
   if (!tickets && !issues) return null;
-  return `ABOUT THIS MEMORY SERVER, tell the user: ${[tickets && `${count(tickets, 'open ticket')}, see find with query="ticket/"`,
+  return `ABOUT THIS MEMORY SERVER, tell the user: ${[tickets && `${count(tickets, 'open ticket')}, see find with query="ticket/" (to close one, mark it done and say why)`,
     issues && `${issues}, see: node ${path.join(HOME, 'src', 'cli.js')} log`].filter(Boolean).join('; ')}`;
 }
 
@@ -689,6 +689,9 @@ function mark(store, args, context) {
   if (before !== undefined && after !== undefined) fail('Give before or after, not both');
   if (moving && item.kind !== 'goal') fail('Only goals have an order');
   if (['removed', 'doubtful'].includes(state) && !args.why?.trim()) fail(`why is required to mark something ${state}. Agents who look for ${item.name} later will see it.`);
+  if (state === 'done' && item.dir === HOME && item.name.startsWith('ticket/') && !args.why?.trim()) {
+    fail('why is required to close a ticket: what was changed, or why nothing had to be. Whoever files the same again is shown it.');
+  }
   if (item.state === 'removed' && state && state !== 'removed') clashes(store, item);
   const own = moving ? scope(item.dir, who) : null;
   const next = save(store, { ...item, state: state ?? item.state, position: moving ? placeGoal(store, own, { before, after }, item.id) : item.position },
@@ -711,7 +714,24 @@ function children(store, args, { who, session, hostKnowsChildren }) {
   return `Put this sentence in the child agent's instructions, word for word:\n${text}\n${own} Call children again for each further child.`;
 }
 
-// Works without a key, because a refused key may be what the ticket is about. It shows nothing of the memory.
+// Earlier tickets on the same subject, also closed and declined ones: their reason may answer the new one, and agents give
+// the same wish a new title every time.
+function similarTickets(store, title, name) {
+  const wanted = words(title);
+  return store.all("SELECT i.* FROM items i WHERE i.name >= 'ticket/' AND i.name < 'ticket0' AND i.dir = ?", HOME)
+    .filter((item) => item.name !== name)
+    .map((item) => ({ item, shared: wanted.filter((word) => `${item.name} ${item.about}`.toLowerCase().includes(word)).length }))
+    .filter(({ shared }) => shared > 1 && shared * 2 >= wanted.length)
+    .sort((a, b) => b.shared - a.shared || b.item.id - a.item.id).slice(0, 3).map(({ item }) => item);
+}
+
+const TICKET_STATES = { open: 'open', working: 'being worked on', done: 'done', doubtful: 'in doubt', removed: 'declined' };
+function outcome(store, item) {
+  const { why } = version(store, item);
+  return `${TICKET_STATES[item.state]}${why && item.state !== 'open' ? `, because: ${clip(why, 300)}` : ''}`;
+}
+
+// Works without a key, because a refused key may be what the ticket is about. It shows nothing but other tickets.
 function feedback(store, args, { session, thread, host }, dir) {
   const title = validAbout(args.title);
   const details = args.details.trim();
@@ -720,15 +740,19 @@ function feedback(store, args, { session, thread, host }, dir) {
   const author = thread ?? session;
   const call = fingerprint(JSON.stringify(['feedback', author, args.kind, title, details]));
   const name = `ticket/${slug(title) || 'untitled'}`;
-  const text = `${details}\n\nFiled from ${dir} by session ${session}${host ? `, ${host}` : ''}. Issues logged for it: memory-cli log --session ${session}`;
-  const prior = store.get("SELECT * FROM items WHERE dir = ? AND name = ? AND owner IS NULL AND state != 'removed'", HOME, name);
+  const similar = similarTickets(store, title, name);
+  const text = `${details}\n\n${similar.length ? `Perhaps the same as ${similar.map((item) => item.name).join(', ')}\n` : ''}Filed from ${dir} by session ${session}${host ? `, ${host}` : ''}, with memory ${VERSION}, code of ${CODE_OF}. Issues logged for it: memory-cli log --session ${session}`;
+  const prior = store.get("SELECT * FROM items WHERE dir = ? AND name = ? AND owner IS NULL ORDER BY state = 'removed', id DESC LIMIT 1", HOME, name);
   if (repeated(store, prior, call)) return `Already filed as ${prior.name}.`;
+  const closed = prior && ['done', 'removed'].includes(prior.state);
+  const before = prior && outcome(store, prior);
   if (prior) {
-    save(store, { ...prior, state: prior.state === 'done' ? 'open' : prior.state }, `${textOf(store, version(store, prior))}\n\n---\n${title}\n${text}`, { why: 'reported again', author, call });
+    save(store, { ...prior, state: closed ? 'open' : prior.state }, `${textOf(store, version(store, prior))}\n\n---\n${title}\n${text}`, { why: 'reported again', author, call });
   } else {
     save(store, { dir: HOME, name, kind: 'note', about: `${args.kind === 'bug' ? 'Bug' : 'Feature request'}: ${title}`, tags: JSON.stringify([args.kind]) }, text, { author, call });
   }
-  return `${prior ? `Added to the ticket ${name}, which existed already` : `Filed as ${name}`}. No answer will come here, so go on with your work.`;
+  return `${prior ? `Added to the ticket ${name}, which existed already (${before})${closed ? ' and is open again' : ''}` : `Filed as ${name}`}. No answer will come here, so go on with your work.${similar.length
+    ? `\nEarlier tickets that may be about the same:\n${similar.map((item) => `  ${item.name} (${outcome(store, item)}): ${item.about}`).join('\n')}` : ''}`;
 }
 
 // Agents at work at the same time do not think of looking what the others did meanwhile, so each reply says it. A
