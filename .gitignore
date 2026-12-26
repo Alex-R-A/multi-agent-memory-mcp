@@ -1,1 +1,33 @@
-/node_modules/
+# Dependencies, test output and packed releases
+node_modules/
+coverage/
+*.tgz
+*.log
+*.cpuprofile
+*.heapsnapshot
+
+# Memory databases, their side files, and the copies kept by upgrades and backups
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.*
+*.db
+*.db-*
+
+# Keys and local settings
+.env
+.env.*
+.npmrc
+/.mcp.json
+.claude/settings.local.json
+.claude/worktrees/
+
+# Notes and caches of other tools, editors and macOS
+.serena/
+.cache/
+.idea/
+.vscode/
+.DS_Store
+*.swp
+*~
