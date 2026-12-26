@@ -23,6 +23,9 @@ coverage/
 .claude/settings.local.json
 .claude/worktrees/
 
+# Old plans, kept only on this computer
+/docs/Archive/
+
 # Notes and caches of other tools, editors and macOS
 .serena/
 .cache/
