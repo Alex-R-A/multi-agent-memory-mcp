@@ -1,6 +1,6 @@
 # Memory MCP Implemented Architecture
 
-This describes the code in this repository, version 0.3.0. [Usage](Memory%20MCP%20Usage.md) covers setup and commands. The [architecture proposal](Memory%20MCP%20Architecture%20Proposal.md) is an earlier plan and is superseded.
+This describes the code in this repository, version 0.3.0. [Usage](Memory%20MCP%20Usage.md) covers setup and commands. The original requirements and an earlier, superseded plan are in `docs/Archive`; they do not describe the current code.
 
 ## Purpose And Boundaries
 
