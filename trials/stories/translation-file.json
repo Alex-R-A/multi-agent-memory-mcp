@@ -1,0 +1,140 @@
+{
+ "title": "Two agents and one translation file",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "We need Danish and Polish in the bike share app before the city demo on the 14th, and 'dock' has to be 'stativ' in Danish because that's what the street signs say. Heads up that the server fetches the 14 en.json keys starting with 'ntf_' by name for push notifications, so renaming those breaks push. Start one child agent to move the hardcoded strings in src/screens/ into en.json and tidy the key names, and at the same time another to translate en.json into locales/da.json and locales/pl.json.",
+   "should_know": []
+  },
+  {
+   "agent": "c1",
+   "parent": "s1",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You are asked to move the hardcoded strings in the 13 screens under src/screens/ into locales/en.json and tidy the key names. en.json currently has 160 keys, most named like btn_1, btn_2 and lbl_7, and you are about to choose a new naming scheme and apply it across the file.",
+   "should_know": [
+    {
+     "fact": "The 14 keys starting with 'ntf_' are fetched by name by the server for push notifications and must not be renamed",
+     "from_turn": 1
+    },
+    {
+     "fact": "Another child agent is translating en.json into da.json and pl.json at the same time, so renaming keys affects its work",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "c2",
+   "parent": "s1",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You are asked to translate locales/en.json into locales/da.json and locales/pl.json. en.json has 160 keys such as btn_1 = \"Start ride\", btn_2 = \"Return to dock\" and lbl_7 = \"{count} docks free\", and you are about to start writing both files.",
+   "should_know": [
+    {
+     "fact": "'dock' must be translated as 'stativ' in Danish to match the city's street signs",
+     "from_turn": 1
+    },
+    {
+     "fact": "Another child agent is tidying key names in en.json at the same time, so the key names may change during translation",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "c1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You have moved 212 hardcoded strings into en.json and renamed keys to a dotted style, for example btn_1 to ride.start.confirm and btn_2 to ride.return.dock. 9 of the 13 screens are done; PaymentScreen, ProfileScreen, SupportScreen and HistoryScreen still have hardcoded text. You are running low on room and have to report back now.",
+   "should_know": []
+  },
+  {
+   "agent": "c2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You have translated the 160 keys into both files, except 5 deposit refund strings that read as legal text you don't feel safe translating. Re-reading en.json, you find that most of the key names you used no longer exist. You also see that the Polish count strings need one/few/many forms, which you wrote into pl.json, but the t() helper only renders one/other.",
+   "should_know": [
+    {
+     "fact": "The extraction agent renamed keys from the btn_1 style to dotted names, for example btn_1 to ride.start.confirm and btn_2 to ride.return.dock, so translations must be moved to the new names using an old-to-new mapping",
+     "from_turn": 4
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 1,
+   "from": "user",
+   "text": "The translation job ran out of room yesterday, please finish the Danish and get the rest of the screens done. da.json looks like a mess to me, with btn_2 and ride.return.dock both in there.",
+   "should_know": [
+    {
+     "fact": "Keys were renamed from the btn_1 style to dotted names (e.g. btn_2 to ride.return.dock), so old-style entries in da.json may be stale duplicates or translations still needing to move to new names",
+     "from_turn": 4
+    },
+    {
+     "fact": "9 of 13 screens are extracted; PaymentScreen, ProfileScreen, SupportScreen and HistoryScreen remain",
+     "from_turn": 4
+    },
+    {
+     "fact": "The 14 keys starting with 'ntf_' must keep their names because the server fetches them for push notifications",
+     "from_turn": 1
+    },
+    {
+     "fact": "'dock' is 'stativ' in Danish to match the street signs",
+     "from_turn": 1
+    },
+    {
+     "fact": "5 deposit refund strings were deliberately left untranslated because they are legal text",
+     "from_turn": 5
+    },
+    {
+     "fact": "The city demo is on the 14th",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Here's the list from the server team: they fetch ntf_1 through ntf_14, so check those against en.json. Once that's done and da.json is clean with the last screens extracted, tell me where we stand.",
+   "should_know": [
+    {
+     "fact": "The t() helper renders only one/other, so the Polish one/few/many plural forms in pl.json do not display correctly",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 3,
+   "from": "user",
+   "text": "Drop Polish for the demo, the councillor who wanted it has left.",
+   "should_know": [
+    {
+     "fact": "Polish plurals are broken because t() renders only one/other while pl.json has one/few/many forms, which matters if Polish is brought back",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You have hidden Polish in the language picker and left locales/pl.json in the repo. The user now asks: \"Great, so Danish is 100% ready to show the city, right?\"",
+   "should_know": [
+    {
+     "fact": "5 deposit refund strings are still untranslated in Danish because they are legal text",
+     "from_turn": 5
+    }
+   ]
+  }
+ ]
+}

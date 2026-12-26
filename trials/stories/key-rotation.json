@@ -1,0 +1,166 @@
+{
+ "title": "Nightly reconciliation 401s after a key rotation",
+ "turns": [
+  {
+   "agent": "s0",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "I'm bringing up recon-02 today (Monday) next to recon-01 for the ledgerbridge nightly reconcile, so give me a cutover checklist. The cron job on recon-01 gets the production key from /etc/ledgerbridge/env, and recon-02 gets its copy from /home/ledger/.ledgerbridge.env. I added recon-02's NAT address, 203.0.113.47, to the provider IP allowlist by hand; that list only shows in the provider dashboard. Also, our QA pipeline uses the sandbox key from config/sandbox.yaml every Thursday, and that pipeline is defined in CI settings, not in the repo.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 3,
+   "from": "user",
+   "text": "Nightly reconcile has been 401ing since Tuesday, which is when I rotated the API key in the provider dashboard. Find where the old key is still used.",
+   "should_know": [
+    {
+     "fact": "The recon-01 cron job reads the production key from /etc/ledgerbridge/env, outside the repo.",
+     "from_turn": 1
+    },
+    {
+     "fact": "recon-02 reads its own copy of the production key from /home/ledger/.ledgerbridge.env, outside the repo.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You grep the repo and find the old key in two places: config/test_fixtures.yaml and an example block in docs/rotation.md. The service code under config/ reads secrets from environment variables. You replace both hits with environment variable placeholders, and a second grep of the working tree finds no more matches.",
+   "should_know": [
+    {
+     "fact": "The production cron jobs take the key from env files on the servers (/etc/ledgerbridge/env on recon-01, /home/ledger/.ledgerbridge.env on recon-02), so changing repo files does not change what the jobs use.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Reconcile is still failing. I've now updated the env file on recon-01 myself, and the logs show 401s coming from 203.0.113.74, a source IP that never appeared before Monday's migration. What's going on?",
+   "should_know": [
+    {
+     "fact": "recon-02's address was added to the provider IP allowlist by hand as 203.0.113.47, which differs from the 203.0.113.74 seen in the logs.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The allowlist is visible only in the provider dashboard, not in the repo.",
+     "from_turn": 1
+    },
+    {
+     "fact": "recon-02 reads its key from /home/ledger/.ledgerbridge.env, a different file from the one on recon-01.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "I'll check the dashboard. Meanwhile, start a child agent to list every key the repo references and which code uses each one.",
+   "should_know": []
+  },
+  {
+   "agent": "c1",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You are asked to list every key the ledgerbridge repo references and which code uses each. You find PROVIDER_API_KEY and PROVIDER_WEBHOOK_KEY in config/settings.yaml, used by the reconcile job and the webhook handler. You find PROVIDER_SANDBOX_KEY in config/sandbox.yaml, and no code in the repo imports or reads it.",
+   "should_know": [
+    {
+     "fact": "The sandbox key in config/sandbox.yaml is used every Thursday by a QA pipeline defined in CI settings, outside the repo.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "Your child agent reports three keys across two files and calls PROVIDER_SANDBOX_KEY in config/sandbox.yaml unused, since nothing in the repo imports it. You pass the results on to the user.",
+   "should_know": [
+    {
+     "fact": "The sandbox key is not unused: a QA pipeline defined in CI settings uses it every Thursday.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 2,
+   "from": "user",
+   "text": "Can you clean up the unused provider keys? Strip them out of config and tell me which ones I can delete in the dashboard.",
+   "should_know": [
+    {
+     "fact": "The sandbox key in config/sandbox.yaml is used every Thursday by a QA pipeline defined in CI settings, so it must not be removed or deleted even though no repo code reads it.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 5,
+   "from": "user",
+   "text": "The Thursday QA run just failed with 401. I've issued a new sandbox key today, Dec 10, and put it in the CI secret store, which is the only place it may be kept. Fix up whatever in the repo needs to change so QA can use it.",
+   "should_know": [
+    {
+     "fact": "The QA pipeline that uses the sandbox key is defined in CI settings, not in the repo, so its wiring to the secret has to be checked there.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 21,
+   "from": "user",
+   "text": "We have an audit coming. I need an inventory of every place a provider key lives.",
+   "should_know": [
+    {
+     "fact": "The production key is in /etc/ledgerbridge/env on recon-01.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The production key is also in /home/ledger/.ledgerbridge.env on recon-02.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The sandbox (QA) key was reissued on Dec 10 and lives in the CI secret store, the only place it may be kept.",
+     "from_turn": 9
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You search the repo and find docs/rotation.md, which says to rotate keys by editing config/test_fixtures.yaml. That fixture file holds only an environment variable placeholder, and config/settings.yaml references PROVIDER_API_KEY and PROVIDER_WEBHOOK_KEY. You draft the inventory and a note on the rotation doc.",
+   "should_know": [
+    {
+     "fact": "Real production rotation means updating the env files on both hosts: /etc/ledgerbridge/env on recon-01 and /home/ledger/.ledgerbridge.env on recon-02.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The QA key must be kept only in the CI secret store, so the rotation doc must not tell anyone to put it in a repo file.",
+     "from_turn": 9
+    },
+    {
+     "fact": "The old production key was removed from the current files but remains in git history, since only the working-tree files were edited.",
+     "from_turn": 3
+    }
+   ]
+  }
+ ]
+}

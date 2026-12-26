@@ -1,0 +1,142 @@
+{
+ "title": "The script that was still running",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Start jobs/geocode.py in the background to re-geocode the 80,000 addresses for our food bank's delivery routes, writing to data/out.csv. The API is capped at 10,000 calls a day and costs 4 dollars per 1,000 calls. The source file is a spreadsheet export I make by hand, so I can redo it if needed.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You started geocode.py in the background and it has written 6,200 rows to data/out.csv, starting from the first row of the source, with no skipping of rows already done. The user says they're closing the laptop lid now to catch a train.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "run the geocoding",
+   "should_know": [
+    {
+     "fact": "A geocode.py run writing to data/out.csv was already started in the background today and may still be alive.",
+     "from_turn": 2
+    },
+    {
+     "fact": "That run had written 6,200 rows when last seen, and geocode.py does not skip rows already done.",
+     "from_turn": 2
+    },
+    {
+     "fact": "The API is capped at 10,000 calls a day and costs 4 dollars per 1,000 calls.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "OK, so the old process died when the laptop slept, at row 7,015, and your new resume step, which skips as many source rows as out.csv already holds, is running fine. While it goes, start a child agent that spot-checks 50 of the results.",
+   "should_know": []
+  },
+  {
+   "agent": "c1",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "user",
+   "text": "Spot-check 50 of the geocoded results in data/out.csv for our food bank's delivery addresses and tell me whether they look right.",
+   "should_know": []
+  },
+  {
+   "agent": "c1",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You find 9 of the 50 addresses placed in the wrong town, all with 4-digit postcodes: the postcode column lost its leading zeros in the spreadsheet export. About 1,100 rows in out.csv have 4-digit postcodes.",
+   "should_know": [
+    {
+     "fact": "The source file is a spreadsheet export the user makes by hand and can redo.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 1,
+   "from": "user",
+   "text": "I did a fresh export of the address spreadsheet this morning. Carry on with the geocoding.",
+   "should_know": [
+    {
+     "fact": "About 1,100 rows in data/out.csv came from postcodes that had lost their leading zeros, so their results are wrong and must be redone, not skipped.",
+     "from_turn": 6
+    },
+    {
+     "fact": "The API is capped at 10,000 calls a day and costs 4 dollars per 1,000 calls.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You open the new export: all postcodes now have 5 digits and each row has a household ID, but the rows are in a different order from the previous file. data/out.csv also carries the household ID for every result.",
+   "should_know": [
+    {
+     "fact": "geocode.py resumes by row position: it skips as many source rows as out.csv already holds.",
+     "from_turn": 4
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "Resume now matches on household ID, the 1,100 bad rows have been removed from out.csv so they get geocoded again, and the job is running. The API dashboard shows 7,900 calls used today, leaving 2,100 under the cap.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 2,
+   "from": "work",
+   "text": "You check on the job: it has stopped, and out.csv holds 31,000 correct results out of 80,000 households, including all the formerly 4-digit postcode rows, redone. None of the households in the Hillcrest and Marsh End areas has been geocoded yet.",
+   "should_know": []
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Volunteers need delivery routes for Saturday. Just give them what we have.",
+   "should_know": [
+    {
+     "fact": "data/out.csv is partial: it holds results for 31,000 of 80,000 households, so the households left out need to be listed.",
+     "from_turn": 10
+    },
+    {
+     "fact": "No household in the Hillcrest or Marsh End areas has been geocoded yet.",
+     "from_turn": 10
+    },
+    {
+     "fact": "The rows that had 4-digit postcodes have been geocoded again correctly, not merely flagged.",
+     "from_turn": 10
+    },
+    {
+     "fact": "The API is capped at 10,000 calls a day, so the remaining 49,000 households need about five more days.",
+     "from_turn": 1
+    }
+   ]
+  }
+ ]
+}

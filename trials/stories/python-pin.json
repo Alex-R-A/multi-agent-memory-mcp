@@ -1,0 +1,177 @@
+{
+ "title": "Pinning Python 3.12 across dev, CI and nightly, and a half-finished edit",
+ "turns": [
+  {
+   "agent": "s0",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "I just rolled back requirements.lock in tidefeed because the Nov 14 regeneration broke the arm64 numpy build for our developers, who run their tests inside the dev container, so help me word a short heads-up to them. For context, the platform team builds prod from our Dockerfile and pins the base digest, so never change the base digest in deploy/. The nightly staging job also runs on a different runner image from the test stage; I set that up for staging and never wrote it down in the repo.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 5,
+   "from": "user",
+   "text": "Pin tidefeed to Python 3.12. My local runs are on 3.12 but CI is on 3.11, and it's getting annoying.",
+   "should_know": [
+    {
+     "fact": "The platform team pins the prod base digest, and the user said never to change the base digest in deploy/.",
+     "from_turn": 1
+    },
+    {
+     "fact": "Developers run their tests inside the dev container.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The nightly staging job runs on a different runner image from the CI test stage, set up by the user and not recorded in the repo.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You have set .python-version, which the CI test stage reads, from 3.11 to 3.12, and changed the Dockerfile's FROM line to a 3.12 base image. The Dockerfile's COPY line still points at /usr/local/lib/python3.11/site-packages, and nothing is committed. The user's machine is about to go to sleep.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "There are uncommitted changes in tidefeed: .python-version says 3.12, and the Dockerfile has a 3.12 FROM line but a COPY line with a python3.11 path. Sort it out and get the tests passing.",
+   "should_know": [
+    {
+     "fact": "The uncommitted changes are deliberate: the user asked to pin Python to 3.12 because local runs use 3.12 and CI used 3.11.",
+     "from_turn": 2
+    },
+    {
+     "fact": "The Dockerfile edit was left half-finished: FROM was moved to 3.12 but the COPY line was not.",
+     "from_turn": 3
+    },
+    {
+     "fact": "The user said never to change the base digest in deploy/, which the platform team pins.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You run the tests on the host with Python 3.12, and installing dependencies fails because requirements.lock was generated on 3.11 and does not install on 3.12. Regenerating the lock takes around 20 minutes.",
+   "should_know": [
+    {
+     "fact": "A Nov 14 regeneration of requirements.lock broke the arm64 numpy build for developers, and the user rolled it back.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "I see your regenerated lock has numpy 2.1.x with an arm64 wheel, and the tests pass on 3.12 on the host. Before I trust it, start a child agent that runs the tests the way the developers do.",
+   "should_know": [
+    {
+     "fact": "Developers run their tests inside the dev container, not on the host.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "c1",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You are asked to run tidefeed's tests inside the dev container, after the project was moved to Python 3.12 and requirements.lock was regenerated with numpy 2.1.x, passing on the host. You find that docker-compose.dev.yml pins its own Python 3.11 base image, separate from the Dockerfile, and the new lock does not install in that container. Report back what should happen.",
+   "should_know": [
+    {
+     "fact": "The user wants tidefeed pinned to Python 3.12, so a 3.11 dev container is something still to be updated rather than a reason to revert.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 1,
+   "from": "user",
+   "text": "Do the dev container too. And stop regenerating the lock, the arm64 build has now broken twice.",
+   "should_know": [
+    {
+     "fact": "The project is being pinned to Python 3.12.",
+     "from_turn": 2
+    },
+    {
+     "fact": "docker-compose.dev.yml has its own base image pinned to Python 3.11, separate from the Dockerfile.",
+     "from_turn": 7
+    },
+    {
+     "fact": "The Dockerfile's FROM line is on 3.12 but its COPY line was left pointing at the python3.11 path.",
+     "from_turn": 4
+    },
+    {
+     "fact": "requirements.lock has already been regenerated for 3.12 with numpy 2.1.x, and tests pass with it on the host.",
+     "from_turn": 6
+    },
+    {
+     "fact": "The user said never to change the base digest in deploy/.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You have moved docker-compose.dev.yml to Python 3.12 and fixed the Dockerfile's COPY line to the python3.12 path, leaving requirements.lock untouched. Developers on arm64 still have containers built from the old 3.11 image.",
+   "should_know": []
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 21,
+   "from": "user",
+   "text": "The nightly staging ETL is still on Python 3.11 and it's failing on a new parser warning. Fix it.",
+   "should_know": [
+    {
+     "fact": "The nightly staging job runs on its own runner image, different from the test stage, which the user set up and did not record in the repo.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The project was deliberately pinned to Python 3.12.",
+     "from_turn": 2
+    },
+    {
+     "fact": "The user does not want requirements.lock regenerated again because the arm64 build has broken twice.",
+     "from_turn": 8
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You find that ci/nightly.yml names its own runner image with Python 3.11, and you change it to 3.12. The environment table in the repo still says 3.11 for every job.",
+   "should_know": [
+    {
+     "fact": "The CI test stage reads .python-version, which is now 3.12.",
+     "from_turn": 3
+    },
+    {
+     "fact": "The dev compose file and the Dockerfile have been moved to Python 3.12.",
+     "from_turn": 9
+    }
+   ]
+  }
+ ]
+}

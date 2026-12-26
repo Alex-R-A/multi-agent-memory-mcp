@@ -1,0 +1,160 @@
+{
+ "title": "The instructions that stopped being true",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "I need scripts/import_results.py for our cycling federation's results site (Python and Hugo), reading the timing company's semicolon-separated CSV files with 9 columns. Match riders by licence number, and put short usage instructions at the top of the script.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "For publishing: after the import, scripts/build_standings.py regenerates data/standings.json from scratch out of the imported results, then hugo builds the site. Commissaires sometimes correct old results, so we must always be able to re-import past races from their original CSVs. Also, Sam Bakker of WV Noord and Sem Bakker of RTC Delta are two different juniors, however alike they look.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 90,
+   "from": "user",
+   "text": "The timing company sends JSON now, starting with the 1 June races. Here's a sample entry: {\"licence\":\"NL-48213\",\"name\":\"Noor Visser\",\"club\":\"WV Noord\",\"category\":\"Women Elite\",\"position\":3,\"time\":\"2:14:09\",\"points\":15}. Make it work.",
+   "should_know": [
+    {
+     "fact": "Past races must remain re-importable from their original CSVs with scripts/import_results.py.",
+     "from_turn": 2
+    },
+    {
+     "fact": "Riders are matched by licence number.",
+     "from_turn": 1
+    },
+    {
+     "fact": "After import, scripts/build_standings.py regenerates data/standings.json from the imported results.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You write scripts/import_json.py, leaving scripts/import_results.py and the usage instructions at its top unchanged. A test run of the new script on a full JSON race file imports all 112 finishers, and build_standings.py and hugo both complete without errors.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 20,
+   "from": "user",
+   "text": "Results from Sunday are in, in data/incoming/. Publish them.",
+   "should_know": [
+    {
+     "fact": "Since 1 June the timing company sends JSON, which is imported with scripts/import_json.py; scripts/import_results.py and its usage instructions cover only the older CSV races.",
+     "from_turn": 3
+    },
+    {
+     "fact": "Publishing means importing, then running scripts/build_standings.py, then building the site with hugo.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "While checking Sunday's JSON you see that juniors riding on a day pass have \"licence\": null. scripts/import_json.py keys those entries by the rider's name instead, so their points are counted under the name alone.",
+   "should_know": [
+    {
+     "fact": "Licence number is the intended key for matching riders.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 6,
+   "from": "user",
+   "text": "Kim de Vries shows up twice in the standings, once with 40 points and once with 25. Can you fix it?",
+   "should_know": [
+    {
+     "fact": "data/standings.json is regenerated from scratch by scripts/build_standings.py, so edits made directly to it are lost.",
+     "from_turn": 2
+    },
+    {
+     "fact": "Juniors on a day pass have no licence number in the JSON, and scripts/import_json.py keys them by name.",
+     "from_turn": 6
+    },
+    {
+     "fact": "Similar names can belong to different riders, such as juniors Sam Bakker (WV Noord) and Sem Bakker (RTC Delta), so identity should be confirmed before merging.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Yes, those two are the same person: Kim started on a day pass and bought a licence mid-season. Merge them.",
+   "should_know": [
+    {
+     "fact": "A merge done only in data/standings.json is overwritten at the next rebuild.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You merge the two entries by hand in data/standings.json into one Kim de Vries with 65 points. You run hugo, and the built site lists Kim once.",
+   "should_know": []
+  },
+  {
+   "agent": "s5",
+   "parent": null,
+   "gap_days": 5,
+   "from": "user",
+   "text": "I imported yesterday's race and rebuilt as usual, and Kim de Vries is in there twice again. I thought you fixed this!",
+   "should_know": [
+    {
+     "fact": "The earlier fix was a hand merge in data/standings.json, which scripts/build_standings.py overwrites when it regenerates the file.",
+     "from_turn": 9
+    },
+    {
+     "fact": "The user confirmed that both Kim de Vries entries are one person who bought a licence mid-season.",
+     "from_turn": 8
+    },
+    {
+     "fact": "The current JSON importer is scripts/import_json.py, and it keys day-pass riders by name, so a lasting correction has to be applied there or as its input.",
+     "from_turn": 6
+    }
+   ]
+  },
+  {
+   "agent": "s5",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "With Kim now counted once even after a full rebuild, you scan the standings and find 4 other day-pass names that closely resemble licensed riders. Merging them would change the published rankings.",
+   "should_know": [
+    {
+     "fact": "Similar names can be different riders: Sam Bakker (WV Noord) and Sem Bakker (RTC Delta) are two separate juniors.",
+     "from_turn": 2
+    },
+    {
+     "fact": "Only the Kim de Vries pair has been confirmed by the user as the same person.",
+     "from_turn": 8
+    }
+   ]
+  }
+ ]
+}

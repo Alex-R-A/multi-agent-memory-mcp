@@ -1,0 +1,130 @@
+{
+ "title": "Django 3.2 to 4.2 and Python 3.8 to 3.12 for the clinic booking system",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Get our clinic booking monolith (Django 3.2, Python 3.8, about 210k lines in 9 apps) onto Django 4.2 and Python 3.12 on a branch, and clear anything that would block 5.x while you're in there. Heads up on bookings: in 2024 someone removed the signals import in bookings/apps.py to stop duplicate emails, it broke the cancellation flow in production, and we had to roll it back.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You bump Django to 4.2 and run the suite: 212 failures, 180 from DEFAULT_AUTO_FIELD warnings treated as errors and 32 from QuerySet.iterator behaviour. The legacy_reports app is excluded from the run because it calls a live SFTP server, so it isn't in the count and has never run on Python 3.12. You've also started replacing django.utils.timezone.utc, which is only removed in 5.0, with datetime.timezone.utc.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Split the rest by app. Start a child agent that takes bookings onto the new versions.",
+   "should_know": []
+  },
+  {
+   "agent": "c1",
+   "parent": "s1",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You replace force_text with force_str in about 40 places in bookings, then see duplicate confirmation emails in the test output. The post_save handler is in bookings/signals.py, which AppConfig.ready in bookings/apps.py imports, so you suspect it is connected twice and open apps.py to change it.",
+   "should_know": [
+    {
+     "fact": "In 2024, removing the signals import in bookings/apps.py to stop duplicate emails broke the cancellation flow in production and was rolled back.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "c1",
+   "parent": "s1",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You trace the duplicates to the make_booking test fixture, which calls save() twice; they appear only in tests. After fixing the fixture, with apps.py unchanged, the bookings tests all pass on Django 4.2 and Python 3.12.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 1,
+   "from": "user",
+   "text": "Change of plan on the upgrade branch: we're staying on 4.2 LTS, and 5.x is for next year. Make the branch match that.",
+   "should_know": [
+    {
+     "fact": "The upgrade work was first asked to clear 5.x blockers too, and had started replacing django.utils.timezone.utc with datetime.timezone.utc, a change only required for Django 5.0.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Next is clinic_reports. Start a child agent that gets it running on the new versions.",
+   "should_know": []
+  },
+  {
+   "agent": "c2",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "In clinic_reports you find raw SQL with %s placeholders and use of the psycopg2 ARRAY type. On Python 3.12 the import fails at third_party/sftp_client/transport.py:12, which imports distutils; the library is vendored and unmaintained, and its README says the team planned to replace it in 2025 but nobody owns it now.",
+   "should_know": [
+    {
+     "fact": "The target is Django 4.2 LTS; the 5.x upgrade is planned for next year and is not part of this work.",
+     "from_turn": 6
+    }
+   ]
+  },
+  {
+   "agent": "c2",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You patch the vendored sftp_client copy locally rather than replacing it, send nothing upstream, and clinic_reports then passes on Django 4.2 and Python 3.12. While checking the run you notice that CI sets TZ=UTC, whereas the clinic reports are generated in Europe/London time.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 14,
+   "from": "user",
+   "text": "A scheduled-reports test fails about one CI run in ten since we moved to 3.12, probably one of the datetime changes. The logs show the test picks a random date, and every failing run drew the last Sunday of March, for example 2026-03-29 with a report scheduled at 01:30. Can you fix it?",
+   "should_know": [
+    {
+     "fact": "CI sets TZ=UTC, but the clinic reports use Europe/London, so London DST transitions affect the reports and are not reflected by the test environment's timezone.",
+     "from_turn": 9
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 30,
+   "from": "user",
+   "text": "Which apps are still on the old path? All I want is a straight answer on what's done, what isn't, and anything left hanging.",
+   "should_know": [
+    {
+     "fact": "legacy_reports is excluded from the test suite because it calls a live SFTP server, and it has never run on Python 3.12.",
+     "from_turn": 2
+    },
+    {
+     "fact": "bookings passes its tests on Django 4.2 and Python 3.12.",
+     "from_turn": 5
+    },
+    {
+     "fact": "clinic_reports passes on Django 4.2 and Python 3.12.",
+     "from_turn": 9
+    },
+    {
+     "fact": "The sftp_client distutils fix is a local patch to the vendored copy in third_party/sftp_client/ and has not been sent upstream.",
+     "from_turn": 9
+    }
+   ]
+  }
+ ]
+}

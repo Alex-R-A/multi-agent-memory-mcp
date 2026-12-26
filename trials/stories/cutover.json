@@ -1,0 +1,155 @@
+{
+ "title": "Friday staging-to-prod cutover for the parcel API",
+ "turns": [
+  {
+   "agent": "s0",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "staging-b on parcel-tracker (Go API, Postgres 15, behind nginx) is refusing traffic, can you sort the upstream in deploy/nginx.conf.tmpl? Someone hand-edited the systemd unit on that box today to set PORT=8081 because a metrics exporter has 8080, and that isn't in the repo. And don't trust /healthz to tell you it's up: on March 3 we had an outage because it returns 200 before the Postgres pool is ready, /readyz is the one that waits.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 14,
+   "from": "user",
+   "text": "Why does staging sometimes say the deploy succeeded and then the API gives 502 for about a minute? Fix it in deploy.sh.",
+   "should_know": [
+    {
+     "fact": "/healthz returns 200 before the Postgres pool is ready, which caused an outage on March 3; /readyz is the check that waits for the pool.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You find that deploy.sh flips the current symlink under releases/ before any health check, so you add a wait on /readyz and a rollback to the previous release directory. You also see that it installs the repo's systemd unit over the one on the host, and keeps 5 releases on staging. Your test run against staging-a passes in 14 seconds.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 9,
+   "from": "user",
+   "text": "I want you to tidy up deploy/nginx.conf.tmpl. While you do that, start a child agent to run the staging-b deploy and report back.",
+   "should_know": []
+  },
+  {
+   "agent": "c1",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You are the child agent, asked to run `deploy.sh staging-b` and report whether staging-b is healthy. You open the script: it copies the repo's systemd unit over the host's unit, restarts the service, waits for /readyz on localhost and rolls back if that fails. The repo unit sets no PORT, and the app defaults to 8080.",
+   "should_know": [
+    {
+     "fact": "The systemd unit on staging-b was hand-edited to set PORT=8081 because a metrics exporter held 8080; the override is not in the repo.",
+     "from_turn": 1
+    },
+    {
+     "fact": "deploy.sh installs the repo's systemd unit over the one on the host, so a hand edit there is lost on deploy.",
+     "from_turn": 3
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "Your child agent reports the staging-b deploy done and /readyz passing on localhost, but the staging nginx log now shows 502s for staging-b. The template sends staging-b traffic to port 8081, and on the host the API is listening on 8080.",
+   "should_know": [
+    {
+     "fact": "Port 8081 on staging-b came from a hand edit to the systemd unit, made because a metrics exporter held 8080; the override is not in the repo.",
+     "from_turn": 1
+    },
+    {
+     "fact": "deploy.sh installs the repo's systemd unit over the one on the host.",
+     "from_turn": 3
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Oh, I moved the metrics exporter to 9100 last week, so that 8081 override was a leftover and shouldn't come back. Every host listens on 8080, no PORT override anywhere, and the staging-b upstream is 8080.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 1,
+   "from": "user",
+   "text": "Forget the staging rollback test. I want prod to use the same deploy script but keep 3 releases instead of 5, because prod-a is at 81% disk and on-call gets paged at 85%; don't clean prod disk yourself, I'll do that by hand. Heads up that the client needs the prod cutover done by a Friday morning, prod-b must not restart until prod-a has passed /readyz, and I want one go/no-go call from me before prod-b goes.",
+   "should_know": [
+    {
+     "fact": "deploy.sh now waits on /readyz, rolls back to the previous release directory on failure, and keeps 5 releases on staging.",
+     "from_turn": 3
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You set retention to 3 for the prod hosts in deploy/retain.env. prod-a shows 81% disk use and has 9 old release directories under releases/, which the script only prunes during a deploy, so they stay until the next prod deploy.",
+   "should_know": []
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 22,
+   "from": "user",
+   "text": "It's Friday, run the cutover to prod. The repo docs are what we've got.",
+   "should_know": [
+    {
+     "fact": "The client deadline for the cutover is Friday morning.",
+     "from_turn": 8
+    },
+    {
+     "fact": "prod-b must not restart until prod-a has passed /readyz, and the user wants to give a single go/no-go call before prod-b restarts.",
+     "from_turn": 8
+    },
+    {
+     "fact": "The health check to trust is /readyz, not /healthz, which returns 200 before the Postgres pool is ready.",
+     "from_turn": 1
+    },
+    {
+     "fact": "Every host listens on 8080 with no PORT override; the metrics exporter moved to 9100 and 8081 is a leftover.",
+     "from_turn": 7
+    },
+    {
+     "fact": "prod-a is at 81% disk, on-call is paged at 85%, and the user wants any prod disk cleanup done by hand by themselves.",
+     "from_turn": 8
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "The docs describe /healthz and an 8081 upstream, while deploy.sh and the templates say otherwise. A diff shows the prod nginx template was copied by hand from staging and still lists staging-b as an upstream next to prod-a and prod-b. It is 09:10, and nothing on prod has been restarted yet.",
+   "should_know": [
+    {
+     "fact": "prod-b must not restart until prod-a has passed /readyz, and the user wants a single go/no-go call before prod-b restarts.",
+     "from_turn": 8
+    },
+    {
+     "fact": "The user decided that every host listens on 8080 with no PORT override.",
+     "from_turn": 7
+    },
+    {
+     "fact": "prod-a has 9 old release directories that are pruned down to the retention of 3 only when a prod deploy runs.",
+     "from_turn": 9
+    }
+   ]
+  }
+ ]
+}

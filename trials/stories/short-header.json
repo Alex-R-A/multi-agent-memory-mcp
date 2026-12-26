@@ -1,0 +1,134 @@
+{
+ "title": "The header that came back",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "In accounts-export, our Python CLI that writes ledger data to CSV for accounting's importer, amounts come out as 1,234.50 with a thousands separator and the importer chokes. Fix it.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You changed f\"{x:,.2f}\" to f\"{x:.2f}\" in export/format.py and updated two assertions in tests/test_format.py. The tests pass.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Accounting says the importer is fine with the separator, and it was fine before your change. The failing column is the date. Revert the amount change.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 2,
+   "from": "user",
+   "text": "Accounting's importer is still rejecting the file from accounts-export. They say it's the date column, so find the problem.",
+   "should_know": [
+    {
+     "fact": "Accounting confirmed the importer accepts amounts with a thousands separator; a change removing it was reverted at the user's request, so the amount format should be left alone.",
+     "from_turn": 3
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "In export/format.py a comment above the date function says \"Excel on Windows needs BOM and dd/mm dates\", but the function returns d.strftime(\"%Y-%m-%d\"). fixtures/importer_sample.csv has the header date,account,description,amount, yyyy-mm-dd dates and amounts all below 1000, while the exporter's current output has the same header and date style and amounts such as \"1,234.50\".",
+   "should_know": [
+    {
+     "fact": "Accounting confirmed the importer accepts amounts with a thousands separator, so the amounts in the current output are not the fault.",
+     "from_turn": 3
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You run the current output through the importer, version 2.0, and it fails with: unknown column '\\ufeffdate'. export/writer.py opens the output file with encoding=\"utf-8-sig\".",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Yes, remove the BOM, but keep the header row exactly as it is. Accounting's column mapping depends on it.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You changed the encoding in export/writer.py to utf-8 and added a test that checks the first bytes of the output. The tests and the fixture import both pass, and the comment in export/format.py is still as it was.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 42,
+   "from": "user",
+   "text": "A Windows user of accounts-export says names like José and Zoë show up garbled when they open the CSV in Excel. Can you fix it?",
+   "should_know": [
+    {
+     "fact": "Accounting's importer (version 2.0) rejects a file that starts with a UTF-8 BOM, reading the first column as '\\ufeffdate'.",
+     "from_turn": 6
+    },
+    {
+     "fact": "The BOM was removed on purpose, with the user's approval, to make the accounting import work.",
+     "from_turn": 7
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You find that export/writer.py writes with encoding=\"utf-8\", and a comment in export/format.py says \"Excel on Windows needs BOM and dd/mm dates\". One test asserts that the output's first bytes are b\"date,account\".",
+   "should_know": [
+    {
+     "fact": "Accounting's importer 2.0 rejects a BOM, so simply going back to utf-8-sig would break the accounting import again.",
+     "from_turn": 6
+    },
+    {
+     "fact": "The comment's dd/mm claim is out of date: the exporter writes yyyy-mm-dd and the importer sample uses the same.",
+     "from_turn": 5
+    },
+    {
+     "fact": "The first-bytes test was added to guard the BOM removal.",
+     "from_turn": 8
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "I want Excel users to be able to open it cleanly without breaking anything for anyone else. Tell me how you'd do that before you change any code.",
+   "should_know": [
+    {
+     "fact": "The accounting import must receive output without a BOM, so BOM output for Excel has to be opt-in or a separate output, not the default.",
+     "from_turn": 6
+    },
+    {
+     "fact": "The header row must stay exactly as it is because accounting's column mapping depends on it.",
+     "from_turn": 7
+    }
+   ]
+  }
+ ]
+}

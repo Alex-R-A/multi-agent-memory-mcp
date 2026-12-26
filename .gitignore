@@ -6,6 +6,9 @@ coverage/
 *.cpuprofile
 *.heapsnapshot
 
+# What the trials recorded. The sessions know who is logged in, so this can hold personal details.
+/trials/results/
+
 # Memory databases, their side files, and the copies kept by upgrades and backups
 *.sqlite
 *.sqlite-*

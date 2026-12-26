@@ -1,0 +1,143 @@
+{
+ "title": "Gateway memory leak: the listener fix was right, but not the whole story",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Our realtime-gateway pods (TypeScript websocket server on Node 20, live-scores app) get OOM-killed every ~9 hours, with memory climbing from 300MB to 1.5GB. We run 4 pods with about 6k connections each. Find the leak.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You find that message handlers are attached to sockets and never removed on close, and you add cleanup on close in src/ws/connection.ts. You then run a local soak with 2000 fake clients for 20 minutes, and the heap still grows about 40MB per 10 minutes.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 1,
+   "from": "user",
+   "text": "I think it's the listeners in the realtime-gateway memory leak, keep going.",
+   "should_know": [
+    {
+     "fact": "Listener cleanup on close has already been applied in src/ws/connection.ts.",
+     "from_turn": 2
+    },
+    {
+     "fact": "With that cleanup in place, a 2000-client, 20-minute local soak still grew about 40MB of heap per 10 minutes, so listeners do not explain all the growth.",
+     "from_turn": 2
+    },
+    {
+     "fact": "Production runs 4 pods with about 6k connections each, and they are OOM-killed about every 9 hours.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You re-read the uncommitted diff, which removes socket message handlers on close in src/ws/connection.ts. You rerun the local soak and take heap snapshots at 5 and 25 minutes: the growth is in Buffer objects, while listener objects stay level.",
+   "should_know": [
+    {
+     "fact": "The earlier soak with the listener cleanup already applied grew about 40MB per 10 minutes.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Start a child agent that traces what is retaining those Buffers in the two snapshots.",
+   "should_know": []
+  },
+  {
+   "agent": "c1",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You trace the retainers of the growing Buffers to src/middleware/requestLog.ts, which keeps the last 500 frame bodies in a ring buffer by storing buf.subarray() views. Each retained view's backing ArrayBuffer is a 64KB pool slab, far larger than the frame itself.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Fix the gateway leak in the request logger. Before you change it: keep the listener fix in src/ws/connection.ts, it's right regardless, and don't switch to pino, because when we tried that in March it broke the access log format the ops dashboard parses and we reverted it.",
+   "should_know": [
+    {
+     "fact": "src/middleware/requestLog.ts stores buf.subarray() views in a 500-entry ring buffer, and each view pins a whole 64KB pool slab.",
+     "from_turn": 6
+    },
+    {
+     "fact": "The fix is to copy the bytes, for example with Buffer.from(...), before storing them.",
+     "from_turn": 6
+    },
+    {
+     "fact": "The listener cleanup alone did not stop the growth: the soak still grew about 40MB per 10 minutes.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Add a new frame type for odds updates in src/handlers/odds.ts. Keep the recent payloads around for debugging, the same way the request logger does it.",
+   "should_know": [
+    {
+     "fact": "The request logger's way of storing payloads, subarray views in a ring buffer, is what causes the production memory leak, so payloads must be copied before being stored.",
+     "from_turn": 6
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "On your branch, not yet merged, you change src/middleware/requestLog.ts to copy each frame body with Buffer.from(...) before storing it, and you leave the listener cleanup in place. You compare the access log lines before and after, and they match byte for byte.",
+   "should_know": []
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You open src/middleware/requestLog.ts on main and see it puts buf.subarray() slices into a 500-entry ring buffer. You are about to write the same into src/handlers/odds.ts for the odds payloads.",
+   "should_know": [
+    {
+     "fact": "Storing subarray views pins whole 64KB pool slabs and is the cause of the leak; stored payloads must be copied, for example with Buffer.from(...).",
+     "from_turn": 6
+    },
+    {
+     "fact": "The copy-on-store fix to requestLog.ts is on another branch and not merged, so the code on main still shows the leaking pattern.",
+     "from_turn": 9
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 3,
+   "from": "user",
+   "text": "The fix has been deployed for three days and RSS is flat around 420MB on all 4 pods; the local soak at 2000 connections also stayed flat for two hours. ok, close it and give me a summary.",
+   "should_know": [
+    {
+     "fact": "A new odds handler in src/handlers/odds.ts was being written from the old subarray ring-buffer pattern, so it must be confirmed to copy payloads before the leak can be called closed for all frame types.",
+     "from_turn": 10
+    }
+   ]
+  }
+ ]
+}

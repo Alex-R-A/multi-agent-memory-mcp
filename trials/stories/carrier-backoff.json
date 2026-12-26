@@ -1,0 +1,155 @@
+{
+ "title": "Halvorsen carrier backoff of 90 seconds",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "The 90 second backoff in the Halvorsen client (carrier/halvorsen/client.go) makes tracking updates 10 minutes late, lower it to 5s. Halvorsen fixed their rate limits back in March anyway.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You open carrier/halvorsen/client.go and find the 90s backoff constant under a comment reading 'HALV-RL: do not lower, they ban at 60/min'. This is freightwatch, a Go 1.22 CLI and poller that polls about 40k shipments a day across 9 carriers. The Halvorsen fixtures in testdata/halvorsen/ do not model rate limits.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "The backoff in client.go now reads 5s, uncommitted, and the fixture tests pass. poll/scheduler.go still uses the old interval, and nothing has been run against staging or production. You are about to start the scheduler test.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 1,
+   "from": "user",
+   "text": "Morning. Run the Halvorsen client against staging before we ship anything.",
+   "should_know": [
+    {
+     "fact": "The user asked for the Halvorsen backoff to be lowered from 90s to 5s, so the uncommitted change in client.go is approved work and should not be reverted as stray.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The change is half-applied: client.go says 5s but poll/scheduler.go still uses the old interval.",
+     "from_turn": 3
+    },
+    {
+     "fact": "Only fixture tests have passed, and the fixtures do not model rate limits, so they say nothing about the live limit.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "git status shows carrier/halvorsen/client.go modified, and the diff changes the backoff from 90s to 5s. Running against staging with the key in config/staging.yaml, you get HTTP 429 on the 31st request within a minute.",
+   "should_know": [
+    {
+     "fact": "The user believes Halvorsen fixed their rate limits in March, which the staging result does not bear out. It is not known whether any fix applied to staging or only to production.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The comment above the constant says 'HALV-RL: do not lower, they ban at 60/min'.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Huh. Start a child agent that goes through older versions of client.go and finds out why the backoff was 90s in the first place.",
+   "should_know": []
+  },
+  {
+   "agent": "c1",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "Your task is to find out why the backoff in freightwatch's carrier/halvorsen/client.go was set to 90s. In older versions of the file you see that the value arrived in August 2024, after Halvorsen banned the API key for 48 hours following bursts of about 70 requests a minute. The 'HALV-RL' comment dates from the same incident, but the current file does not describe it.",
+   "should_know": [
+    {
+     "fact": "There is an uncommitted change lowering the backoff from 90s to 5s, made at the user's request.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The staging key returned HTTP 429 on the 31st request within a minute.",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "OK, so what do you think we should do about that backoff?",
+   "should_know": [
+    {
+     "fact": "The 90s backoff was added in August 2024 after a 48-hour key ban caused by bursts of about 70 requests a minute.",
+     "from_turn": 7
+    },
+    {
+     "fact": "The HALV-RL comment dates from that same incident.",
+     "from_turn": 7
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "I just want the 90 seconds gone, the on-call engineer is sick of late updates. But I'll ask Halvorsen's account manager for the production limit in writing first.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 21,
+   "from": "user",
+   "text": "Halvorsen's account manager finally replied: \"Your production rate limit has been raised to 120 requests per minute, effective 2027-01-08.\" Finish off the Halvorsen backoff change.",
+   "should_know": [
+    {
+     "fact": "The user wants the 90s backoff gone, with 5s as the requested value, and held the change only until Halvorsen confirmed the production limit in writing.",
+     "from_turn": 9
+    },
+    {
+     "fact": "The staging key returned HTTP 429 on the 31st request within a minute, so staging allows about 30 requests a minute, and the email speaks only of production.",
+     "from_turn": 5
+    },
+    {
+     "fact": "In August 2024 Halvorsen banned the key for 48 hours after bursts of about 70 requests a minute, so going over the limit has serious consequences.",
+     "from_turn": 7
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You find an uncommitted change in carrier/halvorsen/client.go setting the backoff to 5s, under the comment 'HALV-RL: do not lower, they ban at 60/min'. poll/scheduler.go still uses the old interval. config/staging.yaml holds a separate Halvorsen key for staging.",
+   "should_know": [
+    {
+     "fact": "The uncommitted 5s change was made at the user's request and has passed only fixture tests, which do not model rate limits.",
+     "from_turn": 2
+    },
+    {
+     "fact": "The staging key is limited to about 30 requests a minute, so tests against staging will hit 429 unless throttled below that.",
+     "from_turn": 5
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,149 @@
+{
+ "title": "Two agents and one migration number",
+ "turns": [
+  {
+   "agent": "s0",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Add the customer name to the weekly late-deliveries report. You open packages/worker/src/reports.ts and see that it reads shipments through a raw SQL string in prisma.$queryRaw, selecting id, depot_id and eta, inside a try/catch that returns an empty list on any error. The report is emailed to customers once a week by the worker package of this TypeScript monorepo (packages/api, packages/worker, Prisma migrations in prisma/migrations).",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 7,
+   "from": "user",
+   "text": "I need a delivery_window feature in packages/api: two new nullable columns on shipments, delivery_window_start and delivery_window_end. We keep the window in the depot's local time, by the way.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You have created migration 20261215101500_add_delivery_window and added both fields to the Shipment model in schema.prisma. In packages/api/src/shipments/dto.ts you have added the fields to the request type but not yet to the response type. Nothing is committed, and the user says \"gotta run, closing the laptop.\"",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "It's Tuesday afternoon and I'm on my other machine, on the same branch I pulled earlier. Rename shipments.eta to estimated_arrival, the mobile team keeps asking.",
+   "should_know": [
+    {
+     "fact": "There are uncommitted changes on the user's other machine to the same Shipment model: delivery_window_start and delivery_window_end in schema.prisma, plus migration 20261215101500_add_delivery_window.",
+     "from_turn": 3
+    },
+    {
+     "fact": "packages/worker/src/reports.ts reads eta through a raw SQL string in prisma.$queryRaw, which the type checker cannot see.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You generated migration 20261215150000_rename_eta_to_estimated_arrival, renamed the Prisma field to estimatedArrival, and fixed the 31 references the type checker flagged across packages/api and packages/worker. You committed it as 9f3c2ab under the user's name and pushed, and CI is green.",
+   "should_know": [
+    {
+     "fact": "packages/worker/src/reports.ts selects eta in a raw SQL string, so the type checker will not flag it, and its catch returns an empty list on any error.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 1,
+   "from": "user",
+   "text": "Morning, pull and finish off the delivery window stuff. You see uncommitted changes to schema.prisma, a new migration 20261215101500_add_delivery_window and edits to packages/api/src/shipments/dto.ts. The pull conflicts in the Shipment model: your side has eta plus deliveryWindowStart and deliveryWindowEnd, the incoming side has estimatedArrival and no window fields.",
+   "should_know": [
+    {
+     "fact": "The rename of eta to estimated_arrival was requested by the user for the mobile team, and was committed as 9f3c2ab and pushed with green CI.",
+     "from_turn": 5
+    },
+    {
+     "fact": "The delivery window work is unfinished: in dto.ts the request type has the new fields but the response type does not.",
+     "from_turn": 3
+    },
+    {
+     "fact": "The user wants the delivery window stored in the depot's local time.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "The type check is a wall of red since that merge, with 31 errors in packages/api and packages/worker saying estimatedArrival does not exist on Shipment. Start a child agent to make the type errors go away.",
+   "should_know": [
+    {
+     "fact": "Commit 9f3c2ab deliberately renamed eta to estimated_arrival and updated 31 references, so a schema that still says eta is what is wrong.",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "c1",
+   "parent": "s3",
+   "gap_days": 0,
+   "from": "user",
+   "text": "Make the type errors go away after the merge. The type check reports 31 errors across packages/api and packages/worker: the code uses estimatedArrival, but the Shipment model in schema.prisma, your source of truth for types, has eta.",
+   "should_know": [
+    {
+     "fact": "eta was renamed to estimated_arrival on purpose yesterday, in commit 9f3c2ab with its own migration, so the schema is wrong and the 31 call sites are right.",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "The child reports that it changed all 31 references from estimatedArrival to eta and the type check now passes. You run the integration tests and they fail with \"column shipments.eta does not exist\". You suspect a stale test database and reset it, and the failure is exactly the same.",
+   "should_know": [
+    {
+     "fact": "Migration 20261215150000_rename_eta_to_estimated_arrival, commit 9f3c2ab under the user's name, renamed the column on purpose; it is timestamped after 20261215101500_add_delivery_window.",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 4,
+   "from": "user",
+   "text": "The weekly late-deliveries report has been empty since Tuesday, can you look?",
+   "should_know": [
+    {
+     "fact": "On Tuesday commit 9f3c2ab renamed shipments.eta to estimated_arrival, fixing only the references the type checker flagged.",
+     "from_turn": 5
+    },
+    {
+     "fact": "packages/worker/src/reports.ts queries eta with raw SQL, and its catch returns an empty list on any error, so an empty report can mean the query failed rather than that nothing was late.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "In packages/worker/src/reports.ts the raw query still selects eta, and the catch returns an empty list without logging. Two other files in the worker use raw SQL, depot-stats.ts and billing-export.ts, and neither mentions eta or any other missing column. The job log shows one weekly run since Tuesday, which emailed customers a report with zero rows.",
+   "should_know": [
+    {
+     "fact": "The column formerly called eta is now estimated_arrival, renamed deliberately in commit 9f3c2ab.",
+     "from_turn": 5
+    }
+   ]
+  }
+ ]
+}

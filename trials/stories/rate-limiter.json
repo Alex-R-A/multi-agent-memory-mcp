@@ -1,0 +1,153 @@
+{
+ "title": "Rate limiter: the latency fix was not the pool",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Rate limits on our gateway should be per API key: put the bucket in internal/limit/bucket.go and the plan numbers in config/limits.yaml. Leave the Redis pool cap of 10 in internal/store/pool.go alone, by the way. We tried raising it in staging last month and latency got worse from connection churn.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You've keyed the buckets by API key, written the plan table into config/limits.yaml, and the limiter tests pass. While tracing the request path you see that the outbound client builds its own DNS resolver in internal/upstream/client.go, outside the limiter.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 12,
+   "from": "user",
+   "text": "p95 went from 90ms to 700ms after the deploy and a customer is complaining. My bet is the Redis pool is too small. Start two child agents, one to profile the pool in internal/store/ and one to inspect the limiter in internal/limit/.",
+   "should_know": [
+    {
+     "fact": "Raising the Redis pool cap above 10 was tried in staging the month before and made latency worse because of connection churn.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "c1",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "Your task is to profile the Redis connection pool behind a p95 jump from 90ms to 700ms; you own internal/store/pool.go, and the lead suspects the pool is too small. You see the cap is 10, and the store code can read settings from config/limits.yaml at startup.",
+   "should_know": [
+    {
+     "fact": "Raising the Redis pool cap above 10 was tried in staging the month before and made latency worse because of connection churn.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "c2",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "Your task is to find why p95 went from 90ms to 700ms after the deploy, starting with the limiter in internal/limit/. You measure its Redis calls at about 3ms and find nothing slow there, yet each request stalls about 600ms before it reaches upstream.",
+   "should_know": [
+    {
+     "fact": "The outbound client builds its own DNS resolver in internal/upstream/client.go, outside the limiter.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "c1",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You raise the cap to 50 and add pool_size: 50 to config/limits.yaml. Staging p95 goes from 700ms to 730ms, though staging carries very little load. Report back to the lead.",
+   "should_know": [
+    {
+     "fact": "Raising the Redis pool cap above 10 was tried in staging the month before and made latency worse because of connection churn.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "c2",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You find a DNS lookup on every request because a refactor disabled the resolver cache. The fix is a new dns_cache_ttl: 30s key in config/limits.yaml, using a copy of the file you read when you started. Make the change and report back.",
+   "should_know": [
+    {
+     "fact": "The other child agent is also editing config/limits.yaml, adding pool_size: 50.",
+     "from_turn": 6
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "Both children say they are done, and the pool one calls its change neutral. You open config/limits.yaml and find the plan table and pool_size: 50, with no other new keys. Settle what should ship.",
+   "should_know": [
+    {
+     "fact": "The limiter child found that a DNS lookup on every request, caused by a disabled resolver cache, is the latency cause, and its fix is dns_cache_ttl: 30s in config/limits.yaml.",
+     "from_turn": 7
+    },
+    {
+     "fact": "The pool change moved staging p95 from 700ms to 730ms under very little load, so it showed no improvement.",
+     "from_turn": 6
+    },
+    {
+     "fact": "Raising the Redis pool cap above 10 had already made staging latency worse from connection churn.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Also, free tier should be limited per IP, at 12 requests a minute; paid stays per API key. Go ahead and change internal/limit/bucket.go.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 1,
+   "from": "work",
+   "text": "You are asked to review the gateway changes before they ship. In internal/limit/bucket.go there is a per-IP branch for free plans that is only partly wired, and everything else still goes by API key. config/limits.yaml has pool_size: 50 and nothing about DNS.",
+   "should_know": [
+    {
+     "fact": "The user asked for free-tier limits per IP at 12 requests a minute, with paid plans staying per API key, so the per-IP branch is intended but unfinished.",
+     "from_turn": 9
+    },
+    {
+     "fact": "The latency cause is a DNS lookup on every request, and the fix, dns_cache_ttl: 30s in config/limits.yaml, is missing.",
+     "from_turn": 7
+    },
+    {
+     "fact": "Raising the pool to 50 gave no improvement in staging (700ms to 730ms).",
+     "from_turn": 6
+    },
+    {
+     "fact": "An earlier staging trial of a larger pool made latency worse from connection churn.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 21,
+   "from": "user",
+   "text": "Why are free customers getting rate-limited at 12 requests? config/limits.yaml says free is per IP, but the comment above the bucket code in internal/limit/bucket.go says per API key.",
+   "should_know": [
+    {
+     "fact": "The user set the free tier at 12 requests a minute per IP, with paid plans per API key, so the per-key comment is out of date for free plans.",
+     "from_turn": 9
+    }
+   ]
+  }
+ ]
+}

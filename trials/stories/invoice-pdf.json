@@ -1,0 +1,152 @@
+{
+ "title": "Invoice PDF export, switching renderers mid-stream",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "In billing-api (our Django 4.2 invoicing app, Postgres and Docker), add a PDF download at /invoices/<id>.pdf. Use wkhtmltopdf, that's what the old Rails app used, and make it look like the Rails invoices; that app is in a separate repo and there's no copy of it in this one.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You added InvoicePDFView, the template invoices/templates/invoice_pdf.html and a render function in invoices/pdf.py that calls wkhtmltopdf through a newly installed wrapper. You wrote three tests that check only that the output starts with %PDF and has one page, and all three pass.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "The invoice PDF takes 4 seconds per invoice, way too slow. Can we fix it?",
+   "should_know": [
+    {
+     "fact": "PDFs are rendered with wkhtmltopdf by a render function in invoices/pdf.py, served by InvoicePDFView using invoices/templates/invoice_pdf.html.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You guessed N+1 queries in the line-item template tags and added select_related and prefetch_related, but the render went only from 4.0 to 3.9 seconds. Both timings were taken on the developer laptop, not staging, with the company logo embedded from its full-size original PNG. You move on to tuning the wkhtmltopdf flags.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 1,
+   "from": "user",
+   "text": "Invoices need a total-with-tax footer and a tidier logo block at the top. Start a child agent that adds the footer while you redo the logo block yourself.",
+   "should_know": [
+    {
+     "fact": "The PDF template is invoices/templates/invoice_pdf.html.",
+     "from_turn": 2
+    },
+    {
+     "fact": "The PDF layout is meant to match the old Rails app's invoices, and that app is in a separate repo with no copy in this one.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "c1",
+   "parent": "s3",
+   "gap_days": 0,
+   "from": "work",
+   "text": "Your task is to add a total-with-tax footer to invoices/templates/invoice_pdf.html. The copy of the file you have just read contains a logo block, a line-items table and a totals box laid out with CSS grid, and your editing tool will write back the whole file.",
+   "should_know": [
+    {
+     "fact": "The parent session is editing the logo block of the same file, invoices/templates/invoice_pdf.html, at the same time, so writing back an older copy would overwrite that change.",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "The logo is missing from every PDF now; your logo edit was saved first and the child's footer was saved after it. Sort that out, and honestly, drop wkhtmltopdf too, the project is unmaintained, use WeasyPrint.",
+   "should_know": [
+    {
+     "fact": "The existing PDF tests check only that the output starts with %PDF and has one page, so passing them says nothing about the logo or layout.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 2,
+   "from": "user",
+   "text": "Can you rebuild the Docker image and make sure the invoice PDFs come out right and aren't slow?",
+   "should_know": [
+    {
+     "fact": "wkhtmltopdf was dropped as unmaintained and the renderer is being switched to WeasyPrint.",
+     "from_turn": 7
+    },
+    {
+     "fact": "The PDF layout should match the old Rails app's invoices, which are in a separate repo not available here.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The PDF tests check only the %PDF header and a page count of one, not layout.",
+     "from_turn": 2
+    },
+    {
+     "fact": "The template needs both the logo block and the total-with-tax footer.",
+     "from_turn": 5
+    },
+    {
+     "fact": "The earlier 3.9s timing was taken on the developer laptop with the full-size logo, and adding select_related and prefetch_related barely changed it.",
+     "from_turn": 4
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "The build needed the pango system library added, and WeasyPrint's lack of CSS grid support broke the totals box until you ported it to flexbox. The real slowness was a 14 MB logo PNG decoded on every render; resizing it to 600px at upload brought renders to 0.7 seconds. You also left a comment in invoices/pdf.py saying totals are rounded in the template by the money_round filter.",
+   "should_know": []
+  },
+  {
+   "agent": "s5",
+   "parent": null,
+   "gap_days": 14,
+   "from": "user",
+   "text": "Move the invoice totals math into an InvoiceTotals class using Decimal. It should be the only place that rounds, so the template's money_round filter is meant to go away in the same change.",
+   "should_know": [
+    {
+     "fact": "A comment in invoices/pdf.py says totals are rounded in the template by the money_round filter, which will be wrong after this change.",
+     "from_turn": 9
+    }
+   ]
+  },
+  {
+   "agent": "s6",
+   "parent": null,
+   "gap_days": 7,
+   "from": "work",
+   "text": "The user writes: \"totals are off by a cent on invoices with tax-exempt lines.\" You find a comment in invoices/pdf.py saying totals are rounded in the template by the money_round filter, and invoices/templates/invoice_pdf.html still applies that filter.",
+   "should_know": [
+    {
+     "fact": "InvoiceTotals now does the totals math in Decimal and is meant to be the only place that rounds.",
+     "from_turn": 10
+    },
+    {
+     "fact": "The template's money_round filter was supposed to be removed in the same change that introduced InvoiceTotals, so the pdf.py comment describes the old arrangement.",
+     "from_turn": 10
+    }
+   ]
+  }
+ ]
+}

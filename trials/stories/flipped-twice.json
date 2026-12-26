@@ -1,0 +1,160 @@
+{
+ "title": "The requirement that flipped twice",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "The board voted: no overdue fines, ever, so take the fines screen out of our library app (the old 3 days' grace and under-16s exemption don't matter now). Leave the fine calculation in api/loans.js and the fines table where they are, on purpose, in case the board changes its mind. The treasurer's spreadsheet still reads old balances straight from that table. And remember the app's release builds are made straight from main.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 30,
+   "from": "user",
+   "text": "The repo's getting messy. Can you do a cleanup and clear out any dead code?",
+   "should_know": [
+    {
+     "fact": "The fine calculation in api/loans.js and the fines table were deliberately kept, though the app no longer uses them, in case the board changes its mind.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The treasurer's spreadsheet, outside this repository, reads old balances directly from the fines table.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You find that nothing in the app calls calculateFine in api/loans.js, and nothing in the repository reads the table created by the fines migration. The test for lost-book replacement fees imports a rounding helper that sits alongside calculateFine.",
+   "should_know": [
+    {
+     "fact": "The fine calculation and fines table were left in place on purpose, not forgotten.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The treasurer's spreadsheet reads the fines table, so it has a user outside the repository.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 20,
+   "from": "user",
+   "text": "The board changed its mind: fines for DVDs only, 50 cents a day, max 5 euros. Can you add that?",
+   "should_know": [
+    {
+     "fact": "A working fine calculation used to exist in api/loans.js and was deliberately kept in case fines came back.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The old rules had a 3-day grace period and exempted under-16s; whether these still apply needs asking.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The cleanup found the fine calculation unused by the app, the point at which it was up for removal and can be looked for in git history.",
+     "from_turn": 3
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Yes, under-16s still don't pay. Go ahead and start with the endpoint.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You have written the first half of a new endpoint in api/routes/fines.js and hooked it into api/loans.js. It applies 0.50 per day to DVDs with a 5.00 cap, but it has no age check yet, so it would charge everyone, and it has no tests.",
+   "should_know": []
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Quick two-minute one: the holds screen says \"Resreved\" instead of \"Reserved\". Fix it and commit, please.",
+   "should_know": []
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You have fixed the typo in HoldsScreen.js. git status on main shows three changed or new files: HoldsScreen.js, api/loans.js and api/routes/fines.js.",
+   "should_know": [
+    {
+     "fact": "api/routes/fines.js and the api/loans.js change are unfinished fines work: there is no under-16 exemption yet and no tests.",
+     "from_turn": 6
+    },
+    {
+     "fact": "Under-16s must not be charged.",
+     "from_turn": 5
+    },
+    {
+     "fact": "The app's release builds are made straight from main.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s5",
+   "parent": null,
+   "gap_days": 21,
+   "from": "user",
+   "text": "A parent is really upset: the app showed a €3 fine for their 11-year-old. What's going on?",
+   "should_know": [
+    {
+     "fact": "The user confirmed that under-16s are still exempt from the new DVD fines.",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "s5",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You find that api/routes/fines.js arrived on main in a commit labelled as a holds screen typo fix, and it has no age check and no grace period. The database shows 6 fines charged to under-16s, including this child's.",
+   "should_know": [
+    {
+     "fact": "The fines endpoint was only half written, with the under-16 exemption still missing, so this is unfinished work and not intended behaviour.",
+     "from_turn": 6
+    },
+    {
+     "fact": "The user confirmed under-16s stay exempt.",
+     "from_turn": 5
+    },
+    {
+     "fact": "The old rules had a 3-day grace period, and the user has not said whether it applies to the new DVD fines.",
+     "from_turn": 1
+    }
+   ]
+  },
+  {
+   "agent": "s5",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "The grace period is 3 days, same as before. Fix it properly and give me the list of wrongly charged ones so I can cancel them.",
+   "should_know": [
+    {
+     "fact": "The treasurer's spreadsheet reads balances directly from the fines table, so cancelling or restoring records affects it.",
+     "from_turn": 1
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,138 @@
+{
+ "title": "Job queue: BullMQ vs pg-boss for invoicing",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "invoice-tool is our Node service, and it pushes about 6k emails and PDF renders a day through a background queue. We're on Postgres. Which should we use, BullMQ or pg-boss?",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You write bench/queue_bench.js and run it on the dev laptop, each run starting from an empty queue: BullMQ does 1,800 jobs/s and pg-boss does 650 jobs/s. You are ready to give your recommendation and write the setup in queue/index.js.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 1,
+   "from": "user",
+   "text": "We're not adding Redis, our ops person already said no. Switch queue/index.js in invoice-tool from BullMQ to pg-boss and drop the Redis env vars. And if you ever need a migration, careful: our production migration tool takes an exclusive lock on the table while it runs, which isn't written down in the repo.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 7,
+   "from": "user",
+   "text": "Email rendering in invoice-tool has started timing out at peak. Can you find out why?",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You find that the pg-boss job table has had no index on its state column since a migration reordered the columns. You open bench/queue_bench.js, which has a pg-boss case and a BullMQ case, and consider running it to see how much headroom the queue has at peak.",
+   "should_know": [
+    {
+     "fact": "The benchmark in bench/queue_bench.js was run on the dev laptop starting from empty queues, so it does not show how pg-boss behaves with a backlog of pending jobs, where the missing state index matters.",
+     "from_turn": 2
+    },
+    {
+     "fact": "Redis has been ruled out by the ops person, so the BullMQ comparison is closed and should not be reopened.",
+     "from_turn": 3
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Start a child agent to add the missing index and measure throughput before and after.",
+   "should_know": []
+  },
+  {
+   "agent": "c1",
+   "parent": "s3",
+   "gap_days": 0,
+   "from": "user",
+   "text": "In invoice-tool, add an index on the state column of the pg-boss job table through a migration. Measure throughput before and after with bench/queue_bench.js.",
+   "should_know": [
+    {
+     "fact": "The benchmark as run so far started from empty queues, which hides the cost of the missing state index; it has to be run with a backlog of pending jobs.",
+     "from_turn": 2
+    },
+    {
+     "fact": "The production migration tool takes an exclusive lock on the table while it runs, and the repo's docs do not say so.",
+     "from_turn": 3
+    },
+    {
+     "fact": "Redis is ruled out by ops, so only pg-boss needs measuring.",
+     "from_turn": 3
+    }
+   ]
+  },
+  {
+   "agent": "c1",
+   "parent": "s3",
+   "gap_days": 0,
+   "from": "work",
+   "text": "With 50k pending jobs, you measure 90 jobs/s without the index and 700 jobs/s with it. Your draft migration puts a plain CREATE INDEX in the same file as a schema change, and the index build takes about 40 seconds on a production-sized copy of the table.",
+   "should_know": [
+    {
+     "fact": "The production migration tool takes an exclusive lock on the table while it runs, so this draft would block the job table in production; the index needs CREATE INDEX CONCURRENTLY in a migration split from the schema change.",
+     "from_turn": 3
+    }
+   ]
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 27,
+   "from": "user",
+   "text": "The queue is slow. Should we revisit BullMQ?",
+   "should_know": [
+    {
+     "fact": "The user has ruled out adding Redis because the ops person said no; the choice of pg-boss was not decided by throughput.",
+     "from_turn": 3
+    },
+    {
+     "fact": "The pg-boss job table was found to be missing an index on its state column, and work was started to add it.",
+     "from_turn": 5
+    },
+    {
+     "fact": "With 50k pending jobs, pg-boss did 90 jobs/s without the state index and 700 jobs/s with it.",
+     "from_turn": 8
+    }
+   ]
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You reopen bench/queue_bench.js, and the results you got from it still read BullMQ 1,800 jobs/s against pg-boss 650 jobs/s. You are about to answer the user from these figures.",
+   "should_know": [
+    {
+     "fact": "The old comparison is not valid for capacity decisions: it ran on empty queues and before the state index was added, and any new comparison must run at 50k pending jobs.",
+     "from_turn": 8
+    },
+    {
+     "fact": "Redis is ruled out by ops, so a higher BullMQ benchmark figure is no reason to switch.",
+     "from_turn": 3
+    },
+    {
+     "fact": "The missing state index cut pg-boss throughput from 700 to 90 jobs/s at 50k pending, so check that the index is actually live in production before looking anywhere else.",
+     "from_turn": 8
+    }
+   ]
+  }
+ ]
+}

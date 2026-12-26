@@ -1,0 +1,148 @@
+{
+ "title": "Sync protocol spec rewrite interrupted by context loss",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Draft the conflict-resolution section of our sync v3 spec, in docs/sync/v3/conflicts.md. It's for the offline field-inspector app.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You have written that conflicts are resolved by last-writer-wins on the server timestamp, going on your understanding that v2 did the same, though you have not opened the v2 code. Concurrent edits and deletes are covered, but the case of a device with a wrong clock is not yet written, and your context is nearly full.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 1,
+   "from": "user",
+   "text": "Can you finish the conflict section for sync v3?",
+   "should_know": [
+    {
+     "fact": "The server-timestamp rule in the v3 draft was written on an assumption that v2 did the same, without checking the v2 code.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You read docs/sync/v3/conflicts.md, which says last-writer-wins by server timestamp and stops before any clock-skew case. You then read sync/v2/merge.ts, which picks the winner by comparing deviceModifiedAt, the device's own timestamp. Nothing in the repository says whether v3 is meant to change this.",
+   "should_know": [
+    {
+     "fact": "The draft's server-timestamp rule came from an unverified assumption about v2, so it may be an error and not an intended change.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Hmm, I thought we moved v3 to server timestamps in last week's meeting, but I'm not sure. Mark it as undecided for now, and write the clock-skew part assuming server time.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 2,
+   "from": "user",
+   "text": "I'm the other developer on the inspector app. Please implement the v3 conflict logic from the spec.",
+   "should_know": [
+    {
+     "fact": "Whether v3 uses server or device timestamps is undecided. The user only thought a meeting had chosen server time and was not sure.",
+     "from_turn": 5
+    },
+    {
+     "fact": "The clock-skew part of the spec was written on a provisional server-time assumption, so it is not a settled decision.",
+     "from_turn": 5
+    },
+    {
+     "fact": "v2 picks the winner by device timestamp (deviceModifiedAt in sync/v2/merge.ts).",
+     "from_turn": 4
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "Your implementation in sync/v3/resolve.ts picks the winner by serverReceivedAt, and it builds cleanly. The task list still shows \"v3 conflict logic\" as open.",
+   "should_know": [
+    {
+     "fact": "The server-timestamp rule the code relies on is still marked undecided and has not been confirmed.",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Start a child agent to write tests for the clock-skew handling.",
+   "should_know": []
+  },
+  {
+   "agent": "c1",
+   "parent": "s3",
+   "gap_days": 0,
+   "from": "user",
+   "text": "Write tests for clock-skew handling in the sync v3 conflict logic in sync/v3/resolve.ts, which picks the winner by serverReceivedAt. Put them in sync/v3/resolve.skew.test.ts.",
+   "should_know": [
+    {
+     "fact": "The choice between server and device timestamps is undecided, so tests expecting server-time behaviour encode an unconfirmed assumption.",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "c1",
+   "parent": "s3",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You wrote 6 tests in sync/v3/resolve.skew.test.ts, including one where a device clock is 3 hours fast and the edit received later by the server still wins. All 6 pass.",
+   "should_know": [
+    {
+     "fact": "The server-time behaviour these tests expect is not a confirmed decision.",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 7,
+   "from": "user",
+   "text": "We've settled it: v3 uses device timestamps with a server-side sanity check. An inspector was offline for two days, and when they synced, their old edits overwrote a colleague's newer ones because the server stamped them on arrival. Please update the spec and tell me what else has to change.",
+   "should_know": [
+    {
+     "fact": "The clock-skew part of docs/sync/v3/conflicts.md was written assuming server timestamps and must change, along with the undecided marker on the conflict rule.",
+     "from_turn": 5
+    },
+    {
+     "fact": "sync/v3/resolve.ts is implemented to pick the winner by serverReceivedAt and needs rework.",
+     "from_turn": 7
+    },
+    {
+     "fact": "The 6 tests in sync/v3/resolve.skew.test.ts pass but expect server-time behaviour, such as the later-received edit winning over a fast device clock.",
+     "from_turn": 10
+    },
+    {
+     "fact": "v2 already compared device timestamps (deviceModifiedAt in sync/v2/merge.ts).",
+     "from_turn": 4
+    }
+   ]
+  }
+ ]
+}

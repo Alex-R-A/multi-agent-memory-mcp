@@ -12,7 +12,7 @@ The design is measured against what an agent needs: right answers with few calls
 
 | File | Responsibility |
 | --- | --- |
-| `src/definitions.js` | The server instructions and the seven tool descriptions. The wording was tested with real agents, so change it only together with a new test. |
+| `src/definitions.js` | The server instructions and the seven tool descriptions. The wording was tested with real agents, so change it only together with a new trial, see [Repeating The Trials](#repeating-the-trials). |
 | `src/server.js` | MCP over standard input and output. Finds out from the host which session and agent is calling. |
 | `src/cli.js` | The same tools on the command line, plus the upkeep commands. |
 | `src/tools.js` | What each tool does, its argument checks, its limits and the text it returns. |
@@ -127,6 +127,25 @@ On 2026-12-25 agents acted out invented projects: debugging, features, migration
 - About four in ten saved items were outdated at the end of a story, before and after. No wording changed that.
 - The introduction and tool descriptions grew by about 2,600 characters.
 - Haiku is the main test for every text an agent sees. A stronger model is then checked for extra calls.
+
+### Repeating The Trials
+
+The `trials` folder holds the 20 stories and three programs. They start real Claude Code sessions, so they need the `claude` command and use up its quota. Every session gets an empty database in a temporary folder; the real memory is not touched.
+
+```sh
+node trials/requests.js --repeats 2
+node trials/play.js --label new job-queue ios15 preview-env
+node trials/play.js --label old --src ../old-version/src job-queue ios15 preview-env
+node trials/judge.js old new
+```
+
+- `requests.js` makes 26 everyday requests and checks the database after each. One round takes about a minute.
+- `play.js` plays the stories in `trials/stories`, all of them if none is named. A story takes one to two minutes; `--width` sets how many run at once, `--model` which model plays.
+- `judge.js` has Sonnet judge what was not judged yet, and compares the labels on the stories they share.
+- `--src` tests another version. That folder needs its dependencies installed.
+- Failed sessions are reported and not counted. Play a story that failed again under the same label; finished ones are skipped.
+- The stories guided the present wording, so a new wording should also be tried on new ones.
+- Results are kept in `trials/results`, which git ignores.
 
 ## Secrets
 

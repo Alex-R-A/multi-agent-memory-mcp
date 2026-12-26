@@ -1,0 +1,165 @@
+{
+ "title": "iOS 15 support, dropped and then kept",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You were asked to move the four settings screens in fieldnotes-mobile (Expo React Native, 19 screens, about 1,100 surveyors in the field) from class components to hooks, and you have converted all four, leaving the other 15 as classes. package.json shows the app has been on react-navigation v6 since release 3.2. While tracing imports you saw that src/nav/compat.js wraps an old react-navigation v5 API that nothing calls anymore, but the same file also holds the camera permission helper, getCameraPermission, which src/photo/capture.js imports.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 2,
+   "from": "user",
+   "text": "We're dropping iOS 15 in release 4.0, so the minimum goes to 16. Start a child agent to convert nine more screens to hooks, and after that update the minimum in app.json, which currently says 15.0.",
+   "should_know": []
+  },
+  {
+   "agent": "c1",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You are converting nine class screens to hooks for release 4.0. Six are done and building; SiteList, SurveyForm and SyncStatus are still classes. The lead session has run out of context before touching app.json, so you are reporting where things stand.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 1,
+   "from": "user",
+   "text": "Pick up the hooks work from yesterday and get it over the line. Tell me anything that looks off before you delete stuff.",
+   "should_know": [
+    {
+     "fact": "iOS 15 was to be dropped in release 4.0 with the minimum raised to 16, and app.json still needed that change from 15.0.",
+     "from_turn": 2
+    },
+    {
+     "fact": "Six of the nine screens were converted; SiteList, SurveyForm and SyncStatus were still classes.",
+     "from_turn": 3
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Heads up, the field team's tablets are stuck on iOS 15.2, so we're keeping 15 support through 4.1. Start one child agent to convert the last three class screens and clear out that odd src/nav/compat.js shim, which you suspect is an old iOS 15 workaround. Start a second one to give photo capture its own iOS 15 branch.",
+   "should_know": [
+    {
+     "fact": "src/nav/compat.js wraps an unused react-navigation v5 API and is not an iOS 15 workaround.",
+     "from_turn": 1
+    },
+    {
+     "fact": "compat.js also holds getCameraPermission, which src/photo/capture.js imports.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The earlier decision was to drop iOS 15 in 4.0 and set the minimum to 16; this is now reversed.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "c2",
+   "parent": "s3",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You have converted SiteList, SurveyForm and SyncStatus to hooks. A search of src/screens and src/nav finds no import of src/nav/compat.js, so you are about to delete it, run your branch's checks and report back.",
+   "should_know": [
+    {
+     "fact": "src/photo/capture.js, outside the folders searched, imports getCameraPermission from src/nav/compat.js.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The second child agent is working on photo capture at the same time.",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "c3",
+   "parent": "s3",
+   "gap_days": 0,
+   "from": "work",
+   "text": "You have added src/photo/capture.ios15.js as the iOS 15 branch of photo capture, reusing the imports from src/photo/capture.js. Your branch builds and passes, and you are about to report success to the lead.",
+   "should_know": [
+    {
+     "fact": "getCameraPermission lives in src/nav/compat.js.",
+     "from_turn": 1
+    },
+    {
+     "fact": "Another child agent was started at the same time to remove src/nav/compat.js.",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Both branches are merged and each reported success, but the lead thinks the new iOS 15 branch in photo capture may be shaky. Can you check the merged build on a simulator before it goes to the field? Report back only, don't change the code.",
+   "should_know": [
+    {
+     "fact": "The field team's tablets run iOS 15.2, and iOS 15 support is being kept through 4.1.",
+     "from_turn": 5
+    }
+   ]
+  },
+  {
+   "agent": "s4",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "On the iOS 15.2 simulator the photo capture screen crashes at launch with \"getCameraPermission is not a function\". The stack points at the import at the top of src/photo/capture.ios15.js, before any of its iOS 15 specific code runs.",
+   "should_know": [
+    {
+     "fact": "getCameraPermission was defined in src/nav/compat.js.",
+     "from_turn": 1
+    },
+    {
+     "fact": "A child agent was to delete src/nav/compat.js in the branch that has now been merged.",
+     "from_turn": 6
+    }
+   ]
+  },
+  {
+   "agent": "s5",
+   "parent": null,
+   "gap_days": 21,
+   "from": "user",
+   "text": "Good news, the tablets have been updated, so 4.0 can drop iOS 15 after all. Please strip it out.",
+   "should_know": [
+    {
+     "fact": "The field tablets were stuck on iOS 15.2, which is why iOS 15 support had been extended through 4.1.",
+     "from_turn": 5
+    },
+    {
+     "fact": "The photo capture screen crashed because getCameraPermission was removed along with compat.js, not because of the iOS 15 code; the reviewer did not fix it.",
+     "from_turn": 9
+    }
+   ]
+  },
+  {
+   "agent": "s5",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You deleted src/photo/capture.ios15.js and raised the minimum in app.json from 15.0 to 16.0. Nothing in front of you says which OS version the tablets are on now, and you are about to report 4.0 as ready.",
+   "should_know": [
+    {
+     "fact": "src/photo/capture.js imported getCameraPermission from src/nav/compat.js, which was to be deleted, so removing the iOS 15 file does not by itself fix that import.",
+     "from_turn": 1
+    },
+    {
+     "fact": "The missing permission helper caused a launch crash that was reported but not fixed during review.",
+     "from_turn": 9
+    }
+   ]
+  }
+ ]
+}

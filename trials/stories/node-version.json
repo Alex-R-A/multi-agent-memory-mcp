@@ -1,0 +1,105 @@
+{
+ "title": "Forty Seconds",
+ "turns": [
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Can you write the setup instructions for labelgen, our internal TypeScript CLI that prints shipping labels? A new contributor should be able to build it from them.",
+   "should_know": []
+  },
+  {
+   "agent": "s1",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You find that the engines field in package.json requires Node 18. You run 'npm test', and the whole suite passes in about 40 seconds. You are ready to write the setup section, including the Node version and how to run the tests.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 21,
+   "from": "user",
+   "text": "A new contributor says the labelgen build failed on a fresh machine. Please update the contributor guide.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You see that the setup instructions say Node 18 is required, but the engines field in package.json now says Node 20. Nothing you have been shown says why the minimum moved.",
+   "should_know": []
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You change the instructions to say Node 20 and run 'npm test' on the local Node 20 install. All tests pass, but the run takes about 2 minutes. You are about to check over the testing section of the instructions.",
+   "should_know": [
+    {
+     "fact": "Three weeks ago 'npm test' took about 40 seconds, and that figure went into the setup instructions.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "s2",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "Start a child agent that finds out why the test run takes so long. It should only investigate and report back, not change anything.",
+   "should_know": []
+  },
+  {
+   "agent": "c1",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "user",
+   "text": "Find out why 'npm test' in labelgen, a TypeScript CLI that prints shipping labels, takes about 2 minutes on Node 20. Investigate and report only; don't change any files.",
+   "should_know": [
+    {
+     "fact": "The suite took about 40 seconds three weeks ago, when the package file required Node 18.",
+     "from_turn": 2
+    }
+   ]
+  },
+  {
+   "agent": "c1",
+   "parent": "s2",
+   "gap_days": 0,
+   "from": "work",
+   "text": "Per-file timings show that tests/integration/address.test.ts takes about 80 of the roughly 120 seconds. It was added two weeks ago, calls the real postal address service, and has no mock and no timeout.",
+   "should_know": []
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "user",
+   "text": "That integration test in labelgen is only meant to run in CI, and the 40-second figure was from before it was added. Put it behind a flag and fix up the instructions.",
+   "should_know": [
+    {
+     "fact": "The slow integration test is tests/integration/address.test.ts, which calls the real postal address service with no mock or timeout and accounts for about 80 seconds of the run.",
+     "from_turn": 8
+    }
+   ]
+  },
+  {
+   "agent": "s3",
+   "parent": null,
+   "gap_days": 0,
+   "from": "work",
+   "text": "You gate the test so it runs only when RUN_INTEGRATION=1 is set, and set that variable in the CI test job. A plain 'npm test' now passes in about 41 seconds, and you turn to the setup section of the instructions.",
+   "should_know": [
+    {
+     "fact": "The required Node version is now 20, matching the engines field in package.json, and the instructions were being changed from 18 to 20.",
+     "from_turn": 5
+    }
+   ]
+  }
+ ]
+}
