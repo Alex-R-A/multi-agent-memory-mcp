@@ -18,7 +18,7 @@ The design is measured against what an agent needs: right answers with few calls
 | `src/tools.js` | What each tool does, its argument checks, its limits and the text it returns. |
 | `src/items.js` | Items, versions, visibility, search, links and goal order. |
 | `src/database.js` | Schema, transactions, opening and creating. |
-| `src/backup.js` | Backups: make, check, compress, send and compare; the daily run and its warning. |
+| `src/backup.js` | Backups: make, check, compress, send and compare. |
 | `src/secrets.js` | Encryption, and recognising passwords in places where they must not be. |
 | `src/import.js`, `src/migrate.js` | Notes from Claude Code and Serena, and the upgrade from version 2. |
 | `src/text.js` | Splitting queries into words, and short text forms. |
@@ -175,7 +175,7 @@ The text of a `secret` is encrypted with AES-256-GCM. The key is derived with sc
 - Loss of power during a save was not tested. Killing the process was.
 - At most eight processes were tested writing at once.
 - Moving or renaming a project folder leaves its items at the old path.
-- Backups are made only after they were set up with `backup --daily`, and only while an agent's server is running.
+- Backups are made only on request. A schedule is left to the operating system, for example cron.
 - The checksum of a backup is read back through the network drive, so a cache on this computer could hide a fault on the drive.
 - Automatic compaction was tested with Sonnet and an artificially small window of about 35,000 tokens, not with much longer sessions or other models.
 - Version 1 databases can no longer be upgraded. None is left on this computer.

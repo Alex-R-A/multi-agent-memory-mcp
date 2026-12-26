@@ -44,17 +44,23 @@ security find-generic-password -s memoria-maxima-mcp -w | pbcopy
 
 ### Backups
 
-The memory is one file, so a copy on another disk is worth having. This makes one now, and the servers make one on every later day on which an agent works:
+The memory is one file, so a copy on another disk is worth having:
 
 ```sh
-memory-cli backup --daily /Volumes/Files/Backups
+memory-cli backup /Volumes/Backups/memory.sqlite3.gz
 ```
 
 - The copy is made, checked and compressed on this computer, then sent as a plain file, and its checksum is compared on the other side. Never put the live database on a network drive: SQLite does not work reliably there.
-- The last seven copies are kept, named like `memory-2026-12-31.sqlite3.gz`. No other file in the folder is touched.
-- If the drive is not connected, the servers try again every hour. After seven days without a backup, `start` asks the agent to tell the user.
-- The folder is noted in `memory.sqlite3.backup.json`, beside the database. Delete that file to stop the backups.
+- An existing file is never replaced.
 - `MEMORY_KEY` is not in the backup. Without it the secrets in a restored copy cannot be opened.
+
+The servers make no backups by themselves. To have one every day, let cron run the command. This line, added with `crontab -e`, makes a copy at noon. Cron knows neither `memory-cli` nor your shell's search path, so give full paths, and write `%` as `\%`:
+
+```
+0 12 * * * /path/to/node /path/to/src/cli.js backup "/Volumes/Backups/memory-$(date +\%F).sqlite3.gz"
+```
+
+Old copies stay until you remove them. On macOS, cron skips the times at which the computer sleeps. In a test there it could write to a network drive, but not list the folder or delete files that it had not made.
 
 To restore, end all agent sessions, move `memory.sqlite3` and its `-wal` and `-shm` files somewhere else, and unpack a copy in their place:
 
@@ -136,7 +142,6 @@ Tools take a JSON object, or read it from standard input with `--args -`. A fail
 | `init` | Create the database. |
 | `migrate` | Upgrade a version 2 database. Keeps a checked copy beside it first. Restart open sessions afterwards. |
 | `backup FILE` | Copy the database to a new file and check the copy. Safe while agents are working. A name ending in `.gz` compresses it. |
-| `backup --daily FOLDER` | Do that now and once a day from now on. See Backups. |
 | `import claude` | Bring over Claude Code's built-in notes for every project. |
 | `import serena` | Bring over the Serena notes of one project. |
 | `hook` | Print what `start` returns, for the hook above. |

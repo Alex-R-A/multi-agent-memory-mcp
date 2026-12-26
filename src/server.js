@@ -3,13 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
-import { backupDaily, overdue } from './backup.js';
 import { MemoryError, openStore } from './database.js';
 import { INSTRUCTIONS, TOOLS } from './definitions.js';
 import { runTool } from './tools.js';
 
 const INPUT_LIMIT_BYTES = 10 * 1024 * 1024;
-const HOUR = 3600000;
 const fallbackSession = randomUUID();
 const startFolder = process.cwd();
 
@@ -43,8 +41,7 @@ try {
       const annotations = { readOnlyHint: name === 'start' || name === 'find', destructiveHint: false, openWorldHint: false };
       server.registerTool(name, { description, inputSchema: fromJsonSchema(input, accept), annotations }, async (args, context) => {
         try {
-          const text = runTool(store, name, args ?? {}, callerOf(context.mcpReq._meta));
-          return { content: [{ type: 'text', text: name === 'start' ? overdue(store) + text : text }] };
+          return { content: [{ type: 'text', text: runTool(store, name, args ?? {}, callerOf(context.mcpReq._meta)) }] };
         } catch (error) {
           const code = error instanceof MemoryError ? error.code : 'INTERNAL_ERROR';
           return { content: [{ type: 'text', text: `${code}: ${error.message}` }], isError: true };
@@ -60,9 +57,6 @@ try {
     },
   });
   process.once('exit', () => store.close());
-  const keepCopy = () => backupDaily(store).catch((error) => process.stderr.write(`BACKUP_FAILED: ${error.message}\n`));
-  setTimeout(keepCopy, 3000).unref();
-  setInterval(keepCopy, HOUR).unref();
 } catch (error) {
   store?.close();
   process.stderr.write(`${error instanceof MemoryError ? error.code : 'SERVER_ERROR'}: ${error.message}\n`);

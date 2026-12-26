@@ -18,6 +18,9 @@ coverage/
 *.db
 *.db-*
 
+# The daily backup of this computer, run by cron
+/scripts/daily-backup.sh
+
 # Keys and local settings
 .env
 .env.*
