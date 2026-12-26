@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { ABOUT_ACCEPTED, ABOUT_LIMIT, fail, KINDS, LEVELS, NAME_LIMIT, RULES } from './database.js';
 import { TOOLS } from './definitions.js';
@@ -7,8 +8,9 @@ import {
   byId, bytesOf, close, countVisible, goals, isAbove, isCurrent, links, LISTED, locate, locateToChange, markSeen, nearest,
   physicalDirectory, PLACE, placeGoal, REMOVED, renamedFrom, save, scope, search, seenVersion, textOf, tidyName, unread, version, VISIBLE,
 } from './items.js';
-import { fingerprint, looksSecret } from './secrets.js';
-import { age, clip, count, oneLine, size, words } from './text.js';
+import { failure, freshIssues, isStuck, record } from './log.js';
+import { fingerprint, holdsCredential, looksSecret } from './secrets.js';
+import { age, clip, count, oneLine, size, slug, words } from './text.js';
 
 const START_LIMIT = 7800;
 const RULES_LIMIT = 3000;
@@ -21,6 +23,11 @@ const LINE_LIMIT = 1000;
 const SCAN_LIMIT = 1000000;
 const HISTORY_LIMIT = 40;
 const FILE_LIMIT = 16 * 1024 * 1024;
+// No reply should come near this. If one does, a limit above was forgotten.
+const LONG_REPLY = 30000;
+const SLOW_MS = 1000;
+// Tickets about this server are items of the folder it lies in, so whoever works on it there finds them.
+const HOME = physicalDirectory(path.dirname(import.meta.dirname), true);
 
 function checkArguments(tool, args) {
   const { properties, required } = (TOOLS[tool] ?? fail(`Unknown tool ${tool}`, 'UNKNOWN_TOOL')).input;
@@ -100,9 +107,26 @@ function topics(store, place) {
     GROUP BY topic COLLATE NOCASE ORDER BY newest DESC`, place.bind);
 }
 
+function notice(store) {
+  const tickets = store.get(`SELECT count(*) AS n FROM items WHERE dir = ? AND name >= 'ticket/' AND name < 'ticket0'
+    AND state NOT IN ('done', 'removed')`, HOME).n;
+  const issues = freshIssues(store.file);
+  if (!tickets && !issues) return null;
+  return `ABOUT THIS MEMORY SERVER, tell the user: ${[tickets && `${count(tickets, 'open ticket')}, see find with query="ticket/"`,
+    issues && `${issues}, see: node ${path.join(HOME, 'src', 'cli.js')} log`].filter(Boolean).join('; ')}`;
+}
+
+// Items stay at the old path when a project folder is moved, and nobody looks there.
+function lookForMoved(store, dir) {
+  const old = store.all("SELECT dir, count(*) AS n FROM items WHERE state != 'removed' GROUP BY dir")
+    .find((row) => path.basename(row.dir) === path.basename(dir) && row.dir !== dir && !existsSync(row.dir));
+  if (old) store.issue('moved-folder', `${count(old.n, 'item')} at ${old.dir}`);
+}
+
 function start(store, args, { place, who, dir, opened }) {
   const totals = store.get(`SELECT count(*) AS items, count(*) FILTER (WHERE i.kind = 'decision') AS decisions,
-    count(i.owner) AS personal FROM items i WHERE ${LISTED}`, place.bind);
+    count(i.owner) AS personal, count(*) FILTER (WHERE i.global = 0) AS here FROM items i WHERE ${LISTED}`, place.bind);
+  if (!totals.here) lookForMoved(store, dir);
   const rules = store.all(`SELECT i.* FROM items i WHERE i.kind IN ('directive', 'instruction') AND i.state != 'done' AND ${LISTED}
     ORDER BY i.kind, i.id`, place.bind).sort((a, b) => isAbove(b, place) - isAbove(a, place));
   const open = goals(store, place).filter((goal) => goal.state !== 'done');
@@ -117,6 +141,8 @@ function start(store, args, { place, who, dir, opened }) {
     return true;
   };
   const shown = new Set(rules.map((rule) => rule.id));
+  const news = place.ancestors.includes(HOME) && notice(store);
+  if (news) add('', news);
 
   if (rules.length) {
     add('', 'RULES (follow these)');
@@ -133,6 +159,7 @@ function start(store, args, { place, who, dir, opened }) {
       room -= entry.length;
       listed++;
     }
+    if (listed < rules.length) store.issue('rules-cut', `${rules.length - listed} of ${rules.length} not shown`);
     if (listed < rules.length) add(`${rules.length - listed} MORE RULES NOT SHOWN: find with kind="instruction" and kind="directive"`);
   }
 
@@ -328,13 +355,18 @@ function saveTo(store, row, item, target, dir) {
   return `Wrote ${item.name}${row.version === item.version ? '' : ` v${row.version}`} to ${file}`;
 }
 
-function originNote(item) {
+function originNote(store, item) {
   if (!item.source) return '';
   const { path: file, hash } = JSON.parse(item.source);
   let state = 'is gone; this copy is what remains';
   try {
     state = createHash('sha256').update(readFileSync(file)).digest('hex') === hash ? 'is unchanged' : 'has CHANGED since this copy';
-  } catch { /* The original cannot be read any more. */ }
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      state = 'cannot be read';
+      store.issue('unreadable', `${file}: ${error.code}`);
+    }
+  }
   return `\nCopied from ${file}; the original ${state}.`;
 }
 
@@ -400,7 +432,7 @@ function read(store, args, context) {
   const head = old
     ? `${item.name}  v${row.version} of ${item.version}, NOT CURRENT, saved ${age(row.at)}. Read without version for the current text.\n    ${row.about}`
     : line(item, dir);
-  if (text === null) return `${head}${originNote(item)}\n---\n(not text; use save_to to get the file)`;
+  if (text === null) return `${head}${originNote(store, item)}\n---\n(not text; use save_to to get the file)`;
   const lines = text.split('\n');
   if (args.match !== undefined) return `${head}\n--- ${matchLines(lines, args.match)}`;
   const tags = JSON.parse(item.tags);
@@ -408,7 +440,7 @@ function read(store, args, context) {
   const out = [head];
   if (!old && item.version > 1) out.push(`    changed ${item.version - 1}x, last because: ${row.why ?? 'not given'}`);
   if (!old && tags.length) out.push(`    tags: ${tags.join(', ')}`);
-  if (!old && item.source) out.push(originNote(item).trim());
+  if (!old && item.source) out.push(originNote(store, item).trim());
   out.push('---', part.text);
   if (part.next) out.push(`--- continues: read with lines="${part.next}" (${lines.length} lines in all)`);
   if (!old && args.lines === undefined && item.kind !== 'secret' && !item.source) {
@@ -462,7 +494,12 @@ function validAbout(given) {
   return about;
 }
 
-const validTags = (tags) => JSON.stringify([...new Set(tags.map((tag) => tag.trim()).filter(Boolean))].slice(0, 50).map((tag) => clip(tag, 100)));
+function validTags(store, tags) {
+  const all = [...new Set(tags.map((tag) => tag.trim()).filter(Boolean))];
+  const kept = all.slice(0, 50).map((tag) => clip(tag, 100));
+  if (kept.join() !== all.join()) store.issue('cut', `${count(all.length, 'tag')}, the longest with ${Math.max(...all.map((tag) => tag.length))} characters`);
+  return JSON.stringify(kept);
+}
 
 function loadFile(store, args, dir) {
   if (args.content !== undefined) fail('Give content or file, not both');
@@ -515,7 +552,7 @@ function write(store, args, { place, who, dir, call, file }) {
   const position = () => (kind === 'goal' ? placeGoal(store, prior ? scope(prior.dir, who) : place, args, prior?.id) : null);
   if (prior) {
     const next = save(store, {
-      ...prior, ...common, tags: args.tags ? validTags(args.tags) : prior.tags,
+      ...prior, ...common, tags: args.tags ? validTags(store, args.tags) : prior.tags,
       state: prior.state === 'doubtful' ? 'open' : prior.state,
       global: args.global === undefined ? prior.global : Number(args.global),
       position: kind === 'goal' && prior.kind === 'goal' && args.before === undefined ? prior.position : position(),
@@ -523,11 +560,12 @@ function write(store, args, { place, who, dir, call, file }) {
     const where = next.dir === dir ? '' : next.global ? ', the global item' : ` in ${next.dir}`;
     return `Saved ${next.name} v${next.version}${where}${saved}${reach(prior, next)}${prior.state === 'doubtful' ? '. It was marked doubtful; it is open again' : prior.state === 'done' ? '. It is still marked done; if there is work left, mark it open' : ''}${keep ? '. Only the summary was changed; to replace the text, pass content' : ''}`;
   }
+  if (!args.global && !args.directory && [homedir(), path.parse(dir).root].includes(dir)) store.issue('wide-folder');
   const former = renamedFrom(store, place, name);
   const topic = name.includes('/') ? `${name.split('/')[0].toLowerCase()}/` : null;
   const related = topic ? search(store, place, `${name.replace(/[/_-]/g, ' ')} ${about}`)
     .filter((hit) => hit.dir === dir && hit.strength >= 0.3 && hit.name.toLowerCase().startsWith(topic)).slice(0, 3) : [];
-  save(store, { dir, name, ...common, tags: validTags(args.tags ?? []), owner: args.personal ? who.own : null, global: args.global ? 1 : 0,
+  save(store, { dir, name, ...common, tags: validTags(store, args.tags ?? []), owner: args.personal ? who.own : null, global: args.global ? 1 : 0,
     position: position() }, body, { why: args.why?.trim() || null, author: who.author, call });
   return `Saved ${name} v1 (${args.personal ? 'personal' : args.global ? 'shared, global' : 'shared'})${saved}${former && former.state !== 'removed' && isAbove(former, place) ? `\n${former.name} had this name before. If both say the same, remove one.` : ''}${related.length
     ? `\nAlso under ${topic} If this makes one of them wrong, edit or mark it:\n${related.map((hit) => `  ${hit.name}: ${byId(store, hit.id).about}`).join('\n')}` : ''}`;
@@ -555,10 +593,14 @@ function meanwhile(store, { who, since }, item, state) {
     // Who took it, which is not always who changed it last.
     const taken = store.get(`SELECT author, at FROM versions WHERE item = :item AND version >
       ifnull((SELECT max(version) FROM versions WHERE item = :item AND state != 'working'), 0) ORDER BY version LIMIT 1`, { item: item.id });
-    if (taken.author !== who.author) return `\nAnother agent had already marked it working, ${age(taken.at)}. Do not both do the same work: ask the user, or take something else.`;
+    if (taken.author !== who.author) {
+      store.issue('collision', `session ${taken.author} had taken it on ${taken.at}`);
+      return `\nAnother agent had already marked it working, ${age(taken.at)}. Do not both do the same work: ask the user, or take something else.`;
+    }
   }
   const last = store.get('SELECT rowid AS place, why FROM versions WHERE item = ? AND version = ?', item.id, item.version);
   if (item.author === who.author || since === null || last.place <= since) return '';
+  store.issue('collision', `session ${item.author} had just changed it`);
   return `\nAnother agent changed it after your last call${last.why ? `, because: ${clip(last.why, 200)}` : ''}. Its summary was: "${item.about}"`;
 }
 
@@ -627,7 +669,7 @@ function edit(store, args, context) {
     store.run('DELETE FROM aliases WHERE name = ? AND item = ?', name, item.id);
   }
   const next = save(store, { ...item, name, owner, about: about === undefined ? item.about : validAbout(about),
-    tags: args.tags ? validTags(args.tags) : item.tags, global: args.global === undefined ? item.global : Number(args.global) },
+    tags: args.tags ? validTags(store, args.tags) : item.tags, global: args.global === undefined ? item.global : Number(args.global) },
   body, { why: args.why?.trim() || null, author: who.author, call });
   const summary = args.about !== undefined || (about === undefined && added === undefined) ? ''
     : about === undefined ? `\nIts summary still says: "${item.about}". If that is no longer right, edit about.` : `\nIts summary now says: "${next.about}"`;
@@ -669,6 +711,26 @@ function children(store, args, { who, session, hostKnowsChildren }) {
   return `Put this sentence in the child agent's instructions, word for word:\n${text}\n${own} Call children again for each further child.`;
 }
 
+// Works without a key, because a refused key may be what the ticket is about. It shows nothing of the memory.
+function feedback(store, args, { session, thread, host }, dir) {
+  const title = validAbout(args.title);
+  const details = args.details.trim();
+  if (!details) fail('details is required: what you did, what came back and what you expected');
+  if (holdsCredential(`${title}\n${details}`)) fail('That seems to hold a password or key, and tickets are not encrypted. Nothing was filed. Leave it out.', 'LOOKS_SECRET');
+  const author = thread ?? session;
+  const call = fingerprint(JSON.stringify(['feedback', author, args.kind, title, details]));
+  const name = `ticket/${slug(title) || 'untitled'}`;
+  const text = `${details}\n\nFiled from ${dir} by session ${session}${host ? `, ${host}` : ''}. Issues logged for it: memory-cli log --session ${session}`;
+  const prior = store.get("SELECT * FROM items WHERE dir = ? AND name = ? AND owner IS NULL AND state != 'removed'", HOME, name);
+  if (repeated(store, prior, call)) return `Already filed as ${prior.name}.`;
+  if (prior) {
+    save(store, { ...prior, state: prior.state === 'done' ? 'open' : prior.state }, `${textOf(store, version(store, prior))}\n\n---\n${title}\n${text}`, { why: 'reported again', author, call });
+  } else {
+    save(store, { dir: HOME, name, kind: 'note', about: `${args.kind === 'bug' ? 'Bug' : 'Feature request'}: ${title}`, tags: JSON.stringify([args.kind]) }, text, { author, call });
+  }
+  return `${prior ? `Added to the ticket ${name}, which existed already` : `Filed as ${name}`}. No answer will come here, so go on with your work.`;
+}
+
 // Agents at work at the same time do not think of looking what the others did meanwhile, so each reply says it. A
 // session that was resumed has a new server; its last look is then the newest version it saw. Versions are numbered in the
 // order they were saved.
@@ -695,13 +757,16 @@ const WRITERS = { write, edit, mark, children };
 
 const canonical = (value) => JSON.stringify(Object.keys(value).sort().map((name) => [name, value[name]]));
 
-export function runTool(store, tool, args, caller) {
+function perform(store, tool, args, caller) {
   checkArguments(tool, args);
   const saving = tool in WRITERS;
   const dir = physicalDirectory(args.directory ? path.resolve(caller.dir, args.directory) : caller.dir, tool === 'write');
+  if (tool === 'feedback') return store.write(() => feedback(store, args, caller, dir));
   const prepare = () => {
     const who = identify(store, tool, args, caller);
-    return { who, dir, place: scope(dir, who), session: caller.session, hostKnowsChildren: caller.hostKnowsChildren, opened: [], since: lookedAt(store, who, dir) };
+    const since = lookedAt(store, who, dir);
+    if (since === null && tool !== 'start' && !who.child && !args.directory && caller.host !== 'cli') store.issue('no-start');
+    return { who, dir, place: scope(dir, who), session: caller.session, hostKnowsChildren: caller.hostKnowsChildren, opened: [], since };
   };
   if (!saving) {
     const [reply, context, fresh, newest] = store.read(() => {
@@ -712,7 +777,7 @@ export function runTool(store, tool, args, caller) {
     // Reading takes no write lock unless there is a new version to remember. If that cannot be saved the reply still
     // stands; the agent is only asked to read again before it replaces the item.
     if (fresh.length) {
-      try { store.write(() => markSeen(store, context.who.author, fresh)); } catch { /* See above. */ }
+      try { store.write(() => markSeen(store, context.who.author, fresh)); } catch (error) { store.issue('fault', `what was read could not be noted: ${error.message}`); }
     }
     store.looks.set(look(context.who, dir), newest);
     return reply;
@@ -727,4 +792,31 @@ export function runTool(store, tool, args, caller) {
   // Only after the transaction is saved, so a refused call does not swallow the notice.
   store.looks.set(look(who, dir), newest);
   return reply;
+}
+
+// Runs a tool and logs the issues it met. A call without any leaves no trace.
+export function runTool(store, tool, args, caller) {
+  const began = performance.now();
+  store.issues = [];
+  // The name of a secret that was refused can be the password itself.
+  const name = args.name === undefined || args.kind === 'secret' ? undefined : clip([args.name].flat().join(', '), 200);
+  const { session, host } = caller;
+  try {
+    if (caller.unnamed) store.issue('no-session');
+    const reply = perform(store, tool, args, caller);
+    store.refusals.delete(session);
+    if (reply.length > LONG_REPLY) store.issue('long', `${reply.length} characters`);
+    return reply;
+  } catch (error) {
+    const found = failure(error);
+    if (found.issue) store.issues.push(found);
+    if (found.issue !== 'fault' && isStuck(store.refusals, { session, tool, name, code: found.code })) store.issues.push({ ...found, issue: 'stuck' });
+    throw error;
+  } finally {
+    const ms = Math.round(performance.now() - began);
+    if (ms >= SLOW_MS) store.issue('slow');
+    for (const issue of store.issues) {
+      record(store.file, { ...issue, host, session, thread: caller.thread ?? undefined, dir: args.directory ?? caller.dir, tool, name, args: Object.keys(args).slice(0, 20), ms });
+    }
+  }
 }

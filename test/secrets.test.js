@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -133,6 +133,8 @@ test('erasing needs a person, asks for the name and leaves no trace on disk', { 
   call('A', 'write', { name: 'ops/keep', about: 'keep', content: 'zebra' });
   for (const session of ['A', 'B']) call(session, 'write', { name: 'ops/mine', about: 'personal mistake', content: `of ${session}`, personal: true });
   const command = (...rest) => [path.join(repository, 'src/cli.js'), '--db', database, '--directory', project, 'erase', ...rest];
+  call('A', 'find', { query: `the ${PASSWORD.slice(0, 1)}` });
+  assert.equal(existsSync(`${database}.log`), true, 'the log can repeat what was asked for');
   const piped = spawnSync(process.execPath, command('ops/oops'), { encoding: 'utf8', env: environment, input: 'ops/oops\n' });
   assert.match(piped.stderr, /^NOT_ALLOWED.*person at a terminal/);
   const terminal = (answer, args = command(answer)) => spawnSync('python3', ['-c', `import os, pty, sys
@@ -160,6 +162,7 @@ print(out.decode())`, process.execPath, ...args], { encoding: 'utf8', env: envir
   assert.match(terminal('ops/mine'), /Not included: a personal item of the same name.*--session: A[\s\S]*shared namesake[\s\S]*Erased/);
   assert.match(terminal('ops/mine'), /personal item of session A[\s\S]*Erased ops\/mine/);
   assert.match(call('A', 'find', { query: 'zebra' }), /ops\/keep/);
+  assert.equal(existsSync(`${database}.log`), false);
   // A removed item keeps its name, so the clean one that replaced it must not be the only one that is mentioned.
   call('A', 'write', { name: 'ops/twice', about: 'first', content: 'with a password' });
   call('A', 'mark', { name: 'ops/twice', state: 'removed', why: 'password' });

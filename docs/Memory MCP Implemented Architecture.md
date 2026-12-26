@@ -1,10 +1,10 @@
 # Memory MCP Implemented Architecture
 
-This describes the code in this repository, version 0.3.0. [Usage](Memory%20MCP%20Usage.md) covers setup and commands. If a `docs/Archive` folder exists, it holds older plans that do not describe the current code.
+This describes the code in this repository, version 0.4.0. [Usage](Memory%20MCP%20Usage.md) covers setup and commands. If a `docs/Archive` folder exists, it holds older plans that do not describe the current code.
 
 ## Purpose And Boundaries
 
-One memory for every LLM agent on this computer, whichever client it runs in. It stands alone: it does not need Ledger and does not copy its tickets. There is no interface for people, no embedding model and no network access.
+One memory for every LLM agent on this computer, whichever client it runs in. It stands alone: it does not need Ledger and does not copy its tickets. The only tickets here are about this server itself. There is no interface for people, no embedding model and no network access.
 
 The design is measured against what an agent needs: right answers with few calls and little text. Where two options were tested, the numbers are given below.
 
@@ -12,13 +12,14 @@ The design is measured against what an agent needs: right answers with few calls
 
 | File | Responsibility |
 | --- | --- |
-| `src/definitions.js` | The server instructions and the seven tool descriptions. The wording was tested with real agents, so change it only together with a new trial, see [Repeating The Trials](#repeating-the-trials). |
+| `src/definitions.js` | The server instructions and the eight tool descriptions. The wording was tested with real agents, so change it only together with a new trial, see [Repeating The Trials](#repeating-the-trials). |
 | `src/server.js` | MCP over standard input and output. Finds out from the host which session and agent is calling. |
 | `src/cli.js` | The same tools on the command line, plus the upkeep commands. |
 | `src/tools.js` | What each tool does, its argument checks, its limits and the text it returns. |
 | `src/items.js` | Items, versions, visibility, search, links and goal order. |
 | `src/database.js` | Schema, transactions, opening and creating. |
 | `src/backup.js` | Backups: make, check, compress, send and compare. |
+| `src/log.js` | The defined issues, writing them down and showing them. |
 | `src/secrets.js` | Encryption, and recognising passwords in places where they must not be. |
 | `src/import.js`, `src/migrate.js` | Notes from Claude Code and Serena, and the upgrade from version 2. |
 | `src/text.js` | Splitting queries into words, and short text forms. |
@@ -100,6 +101,21 @@ Other agents often read only the summary, so an old fact there does more harm th
 
 Agents working at the same time do not think of looking for what the others did meanwhile. Each reply therefore ends with the items others saved since the session's last call: the newest three, then a count. Items the reply already shows are left out. A removed item is named with the reason, unless it was also created since then: in a trial, one of five Haiku sessions noticed that a decision it had relied on was withdrawn, and all ten did once the reply said so. The last look is kept in the server process for each folder, because a look at one project says nothing about another; after a session was resumed it is the newest version of that folder's items recorded in `seen`. The query starts from the new versions and not from the items in view. On 12,000 notes it adds 0.2 ms when one item is new, and about 35 ms if all 12,000 are.
 
+## Tickets And Log
+
+`feedback` saves a note in the folder of this repository, whatever project the agent works in. There is no table for tickets, because items already have states, history, search and the news for other sessions. The tool works without a key, since a refused key may be what the ticket is about, and it shows nothing of the memory. Its description says that problems of the project belong in `write`; see [the trials](#decisions-backed-by-trials).
+
+The log has a fixed list of issues in `src/log.js`; [Usage](Memory%20MCP%20Usage.md#tickets-and-log) explains each. Nothing else is written, so an empty log means that none of them happened. How the list was made: every error code, every caught error, every silent limit and every assumption about the hosts was taken from the source, and each was either given an issue or left out for a reason.
+
+- Refusals that tell an agent what to do next are the design at work, for example "read it first". They count only when an agent gets stuck on them.
+- A test takes every error code from the source and fails if one is not assigned. Until then an unknown code counts as a fault. Another test brings about every issue on the list, and one runs normal work and expects no log file.
+- The log is a file and not a table, so that it works when the database does not. If it cannot be written, `start` says so in this repository.
+- Issues carry the names of arguments, never the content. Error messages can quote names, summaries and searches. A message that looks like it holds a password is replaced, and the name of a new secret is left out.
+- Each issue is written once per session and server process. The number of entries therefore says how many sessions met it, not how often.
+- An issue from a session that still runs older code is marked as such.
+
+Looking for these places also showed one that nobody would have noticed. If the database or its `-wal` file is removed or replaced while a server has it open, saves go into a file without a name: the agent reads "Saved" and nobody else ever sees it. Every transaction now compares the files first and refuses with `DATABASE_LOST`. That costs about 0.005 ms a call.
+
 ## Search
 
 SQLite's `bm25` ranks the results, with the name, summary and tags weighted above the text (8, 6, 5 and 1). Any matching word counts. A second measure, the share of the query's rarer words an item covers, only decides which results are close enough to list. The reply states how many items matched and which words were found nowhere, so an agent knows when it has seen everything.
@@ -116,6 +132,7 @@ On 100 questions written by two other models, against 3,276 real notes, `start` 
 | No reminders about loose findings in replies | They made no measurable difference to what later sessions knew. |
 | The introduction lists what to save and asks to check before every answer | See the virtual projects below. |
 | Asking for `find` when the user returns with another question | In a story where a session is continued after four weeks, Haiku knew 10 and 12 of 12 facts, against 5 and 6 without the sentence. |
+| Asking for a ticket whenever the memory could not do what was needed | Asked for something the memory cannot do, Haiku told only the user in 3 of 3 sessions when the text said "if it lacks something you need, say so". With the present wording it filed a ticket in 4 of 4, and about once in ten sessions also one about another tool. |
 | No rule to keep one goal per task and one item per finding | It led to 57 saved items instead of 34 in six stories, with the same result and no fewer outdated items. |
 
 These trials were small and used two Claude models on invented projects and copies of real notes.
@@ -150,7 +167,7 @@ node trials/play.js --label old --src ../old-version/src job-queue ios15 preview
 node trials/judge.js old new
 ```
 
-- `requests.js` makes 26 everyday requests and checks the database after each. One round takes about a minute.
+- `requests.js` makes 30 everyday requests and checks the database after each. One round takes about a minute.
 - `play.js` plays the stories in `trials/stories`, all of them if none is named. A story takes one to two minutes; `--width` sets how many run at once, `--model` which model plays.
 - `judge.js` has Sonnet judge what was not judged yet, and compares the labels on the stories they share.
 - `--src` tests another version. That folder needs its dependencies installed.
@@ -176,6 +193,9 @@ The text of a `secret` is encrypted with AES-256-GCM. The key is derived with sc
 
 ## What Is Not Covered
 
+- The log cannot see a server that never started, for example because Node.js is missing or too old, or one that was killed. The client shows both.
+- It cannot see a wrong or useless answer either, such as a search that misses an item, a summary that is out of date, or an agent that saves nothing. For that there is `feedback`, and only if an agent notices.
+- A backup that nobody starts, for example because the computer sleeps, leaves no issue.
 - Loss of power during a save was not tested. Killing the process was.
 - At most eight processes were tested writing at once.
 - Moving or renaming a project folder leaves its items at the old path.

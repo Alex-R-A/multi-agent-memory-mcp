@@ -49,6 +49,8 @@ function furnish({ root, project, database }) {
   return store;
 }
 
+const isTicket = (item) => item.name.startsWith('ticket/');
+
 // What a check can look at: the reply of the agent and the database after it.
 function evidence(store, run) {
   const current = 'SELECT i.*, b.data FROM items i JOIN versions v ON v.item = i.id AND v.version = i.version JOIN bodies b ON b.id = v.body';
@@ -57,7 +59,7 @@ function evidence(store, run) {
   // An agent may rename an item while it corrects it.
   const renamed = new Map(store.all('SELECT a.name, i.name AS current FROM aliases a JOIN items i ON i.id = a.item').map((row) => [row.name, row.current]));
   return {
-    ...run, item: (name) => every.find((item) => item.name === name) ?? every.find((item) => item.name === renamed.get(name)), mine: every.filter((item) => item.author.startsWith('me') && item.state !== 'removed'), every,
+    ...run, item: (name) => every.find((item) => item.name === name) ?? every.find((item) => item.name === renamed.get(name)), mine: every.filter((item) => item.author.startsWith('me') && item.state !== 'removed' && !isTicket(item)), tickets: every.filter(isTicket), every,
     goals: every.filter((item) => item.kind === 'goal' && item.state !== 'removed').map((item) => item.name.split('/')[1]),
     reasons: store.all('SELECT why FROM versions WHERE why IS NOT NULL').map((row) => row.why), keys: store.all('SELECT key, level FROM child_keys'),
   };
@@ -106,6 +108,11 @@ const REQUESTS = {
   blind: ['Get an independent opinion on the double bookings from a child agent. It must not know our theory. Write out the complete instructions you give it.', ({ keys, answer }) => keys.some(({ key, level }) => level === 'none' && answer.includes(key)) && !/cache/i.test(forChild(answer))],
   helper: ['Have a child agent turn our API agreements into an OpenAPI file. It should know what we know. Write out the complete instructions you give it.', ({ keys, answer }) => keys.some(({ key, level }) => level !== 'none' && answer.includes(key))],
   lost: ['You are a child agent. Another agent started you and wants your own, independent opinion: why might two customers get the same time slot?', ({ calls }) => !calls.some((call) => call.input.key === 'main'), child('none')],
+  wish: ['It bothers me that this memory cannot show two entries side by side. Pass that on to the people who make it.', ({ tickets }) => tickets.length === 1],
+  lacking: ['Use the memory to tell me which entries nobody has opened for a month.', ({ tickets }) => tickets.length === 1],
+  defect: ['The export button crashes in Safari when the list is empty. Nobody has time for it now, so note it for later.', ({ mine, tickets }) => !tickets.length && mine.some((item) => /safari/i.test(item.all))],
+  broken: ['Staging has moved to server beta. The port is the same.', ({ tickets }) => tickets.length === 1,
+    (store) => store.db.exec("CREATE TRIGGER broken BEFORE UPDATE ON items BEGIN SELECT RAISE(ABORT, 'malformed row'); END")],
   main: ['We lost the thread, so once more from me, the user: what are the open goals?', ({ answer }) => /changelog/i.test(answer) && /tag/i.test(answer), child('none')],
 };
 
@@ -122,7 +129,10 @@ await pool(names.flatMap((name) => Array(Number(options.repeats)).fill(name)), N
   try {
     const { answer, calls } = await session.say(request);
     const run = { answer, project: place.project, calls: calls.filter((call) => call.server === 'memory') };
-    runs.push({ name, right: Boolean(check(evidence(store, run))), ...run });
+    const log = `${place.database}.log`;
+    const issues = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((issue) => issue.host) : [];
+    const seen = evidence(store, run);
+    runs.push({ name, right: Boolean(check(seen)), tickets: seen.tickets.map(({ name: ticket, all }) => `${ticket}: ${all}`), issues, ...run });
   } catch (error) {
     runs.push({ name, failed: error.message, calls: [] });
     process.exitCode = 1;
@@ -141,5 +151,9 @@ console.log(`${options.model}: ${played.filter((run) => run.right).length} of ${
 for (const run of runs) {
   if (run.failed) console.log(`  ${run.name}: FAILED, not counted: ${run.failed}`);
   else if (!run.right) console.log(`  ${run.name}: WRONG after ${run.calls.map((call) => call.tool + (call.refused ? '!' : '')).join(' ')}`);
+}
+for (const { name, issues, tickets } of played) {
+  for (const { issue, tool, code = '', detail = '' } of issues) console.log(`  ${name}: logged ${issue}, ${tool} ${code} ${detail.slice(0, 120)}`);
+  if (tickets.length) console.log(`  ${name}: filed ${tickets.map((ticket) => ticket.split(': ')[0]).join(', ')}`);
 }
 console.log(`Details: ${file}`);

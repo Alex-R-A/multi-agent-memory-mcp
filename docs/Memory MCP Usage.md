@@ -1,6 +1,6 @@
 # Memory MCP Usage
 
-`memoria-maxima-mcp` is a shared memory for LLM agents. It runs on this computer, keeps everything in one SQLite file, and offers seven tools over MCP and the same seven on the command line. Agents read its output; people normally do not. [Implemented Architecture](Memory%20MCP%20Implemented%20Architecture.md) explains how it works and why it was built this way.
+`memoria-maxima-mcp` is a shared memory for LLM agents. It runs on this computer, keeps everything in one SQLite file, and offers eight tools over MCP and the same eight on the command line. Agents read its output; people normally do not. [Implemented Architecture](Memory%20MCP%20Implemented%20Architecture.md) explains how it works and why it was built this way.
 
 ## Setup
 
@@ -62,7 +62,7 @@ The servers make no backups by themselves. To have one every day, let cron run t
 
 Old copies stay until you remove them. On macOS, cron skips the times at which the computer sleeps. In a test there it could write to a network drive, but not list the folder or delete files that it had not made.
 
-To restore, end all agent sessions, move `memory.sqlite3` and its `-wal` and `-shm` files somewhere else, and unpack a copy in their place:
+To restore, end all agent sessions, move `memory.sqlite3` and its `-wal` and `-shm` files somewhere else, and unpack a copy in their place. A session that was left open notices this at its next call and refuses to go on until it is reconnected.
 
 ```sh
 gunzip -c memory-2026-12-31.sqlite3.gz > ~/.memory-mcp/memory.sqlite3
@@ -103,7 +103,7 @@ Tested on 2026-12-25 with Claude Code 2.1.358 and Sonnet, with the built-in memo
 
 The window was made small for this, so each compaction happened at about 35,000 tokens. Much longer sessions and other models were not tested.
 
-## The Seven Tools
+## The Eight Tools
 
 | Tool | Use |
 | --- | --- |
@@ -114,6 +114,7 @@ The window was made small for this, so each compaction happened at about 35,000 
 | `edit` | Change part of an item, its summary, tags or name, or share a personal item. A correction in the text is made in the summary too, if the same words clearly stand there; the reply shows the summary. |
 | `mark` | Set the state (open, working, done, doubtful, removed) or move a goal. |
 | `children` | Decide what a child agent may see: nothing, shared items, or also the parent's personal items. |
+| `feedback` | File a ticket about this server itself: a bug, or a feature that is missing. |
 
 Every item has a name such as `booking/double-booking-cause` and a one-line summary. Its kind is one of note, decision, goal, directive, instruction, file or secret. Mentioning another item's name in the text links the two in both directions.
 
@@ -126,6 +127,39 @@ A reply ends with what other agents saved or removed since the session's last ca
 ### Child Agents
 
 The parent calls `children` and puts the returned text into the child's instructions. With `none`, the child is told to work without memory and its key opens nothing. In Claude Code the server cannot tell a child from its parent. Once a child with `none` exists, every call in that session therefore needs a key, and the parent uses `main`. Without such a child the parent needs no key, and a child that forgets its key counts as the parent, so it could see the parent's personal items. Codex identifies its child agents, so there the parent needs no key. A child without one sees shared items only, and is refused once the parent has handed out a key.
+
+## Tickets And Log
+
+Both tell whoever works on this server how it does in real use. When there is an open ticket or a new issue, `start` says so to every session that works in the folder of this repository, and asks it to tell the user. Other projects are not bothered.
+
+**Tickets** come from agents, in any project, through `feedback`. They are ordinary notes named `ticket/...` in the folder of this repository, so the other tools handle them: `find` with `ticket/` lists them, `read` opens one, `mark` with `done` closes it, or with `removed` and a reason declines it. A second report with the same title is added to the first and opens it again. A ticket names the project folder and the session it came from. One that seems to hold a password is refused.
+
+**The log** holds issues only. Normal work writes nothing, and without an issue the file does not exist. It lies beside the database as `memory.sqlite3.log`, readable only by its owner. The same issue is written once per session.
+
+```sh
+memory-cli log
+```
+
+This lists the issues of the last 30 days (`--days`) and marks the new ones, or those of one session (`--session`). Reading the whole list ends the notice in `start`. The file can be deleted at any time; `erase` deletes it too, because it can repeat names, summaries and searches.
+
+| Issue | Meaning |
+| --- | --- |
+| `fault` | The server, its database or its setup failed: a crash, a database that is damaged, busy, missing or was replaced, a missing or wrong `MEMORY_KEY`. |
+| `no-backup` | A backup was asked for and not made. |
+| `contradiction` | The check that follows each backup found parts of the database that do not fit together. |
+| `stuck` | An agent got the same refusal three times in a row, with time to read it. |
+| `misfit` | A call had wrong, missing or unknown arguments, or named a tool that does not exist. |
+| `blocked` | A rule or limit stopped an agent, and there is no other way to do what it wanted. |
+| `no-start` | An agent used the memory without calling `start` first. |
+| `rules-cut` | `start` had no room for all the rules. |
+| `collision` | Two agents took the same goal, or changed the same item, without knowing of each other. |
+| `no-session` | Claude Code or Codex did not say which session is calling. |
+| `moved-folder` | A project has no items, but a folder of the same name that no longer exists has some. |
+| `wide-folder` | An item was saved in the home folder or `/`, so every project below sees it. |
+| `cut` | More than 50 tags, or a tag of more than 100 characters: the rest was dropped. |
+| `unreadable` | The original of a copied file is there and cannot be read. |
+| `secret-unchecked` | A secret was changed without its key, so nobody checked whether the summary repeats the password. |
+| `slow`, `long` | A call took over a second, or a reply was longer than every limit should allow. |
 
 ## Command Line
 
@@ -141,9 +175,10 @@ Tools take a JSON object, or read it from standard input with `--args -`. A fail
 | --- | --- |
 | `init` | Create the database. |
 | `migrate` | Upgrade a version 2 database. Keeps a checked copy beside it first. Restart open sessions afterwards. |
-| `backup FILE` | Copy the database to a new file and check the copy. Safe while agents are working. A name ending in `.gz` compresses it. |
+| `backup FILE` | Copy the database to a new file and check the copy. Safe while agents are working. A name ending in `.gz` compresses it. Afterwards it looks for contradictions in the database. |
 | `import claude` | Bring over Claude Code's built-in notes for every project. |
 | `import serena` | Bring over the Serena notes of one project. |
+| `log` | List the issues met by all agents, see [Tickets And Log](#tickets-and-log). |
 | `hook` | Print what `start` returns, for the hook above. |
 | `erase NAME` | Destroy an item and its history. Asks a person at a terminal to type the name. Finds personal items too; when several sessions have one of that name, `--session` chooses. A removed item keeps its name, so a clean one with the same name can stand in front of it: `--removed` chooses the removed one. Earlier backups still contain it. If another session was using the database, it says that the text can still be on disk and how to clear it. |
 

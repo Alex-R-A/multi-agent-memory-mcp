@@ -5,10 +5,11 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { backupDatabase } from './backup.js';
-import { createDatabase, fail, MemoryError, openStore } from './database.js';
+import { contradictions, createDatabase, databaseFile, fail, MemoryError, openStore } from './database.js';
 import { TOOLS } from './definitions.js';
 import { claudeProjects, importNotes, serenaNotes } from './import.js';
 import { byId, destroy, find, locate, personalOwners, physicalDirectory, removedNamesakes, scope, tidyName } from './items.js';
+import { failure, record, removeLog, report } from './log.js';
 import { migrateDatabase } from './migrate.js';
 import { holdsCredential } from './secrets.js';
 import { count } from './text.js';
@@ -28,6 +29,9 @@ Upkeep:
   import serena             bring over the Serena notes of one project
       --directory DIR       import only this project
       --dry-run             show what would happen
+  log                       the issues met by all agents; normal work leaves none
+      --days N              how far back (default: 30)
+      --session ID          only those of one session; the first characters are enough
   hook                      for a Claude Code SessionStart hook: prints what start returns
   erase NAME                destroy an item and its history for good; asks a person at a terminal
       --session ID          the session whose personal item it is, when several have one
@@ -106,6 +110,8 @@ async function erase(store, name, directory, session, removed) {
     if (byId(store, item.id)?.version !== item.version) fail('It changed meanwhile. Nothing was erased.', 'CHANGED');
     destroy(store, item);
   });
+  // It can repeat names, summaries and searches.
+  removeLog(store.file);
   // Until the file is rewritten and its log emptied, the deleted text can still be found on disk.
   let clean = false;
   try {
@@ -116,33 +122,50 @@ async function erase(store, name, directory, session, removed) {
   print(`Erased ${item.name}`);
 }
 
+async function backUp(store, file) {
+  print(`Copied to ${await backupDatabase(store.db, path.resolve(file ?? fail('Give the file to write')))}`);
+  const wrong = store.read(() => contradictions(store));
+  if (!wrong.length) return;
+  print(`PROBLEM in the database, also in this copy: ${wrong.join(', ')}`);
+  record(store.file, { issue: 'contradiction', detail: wrong.join(', '), host: 'cli', dir: process.cwd(), tool: 'memory-cli backup' });
+}
+
 function hook(store) {
   const { session_id: session, cwd, source } = JSON.parse(readFileSync(0, 'utf8'));
-  const caller = { session: session ?? 'hook', dir: cwd ?? process.cwd() };
+  const caller = { session: session ?? 'hook', dir: cwd ?? process.cwd(), host: 'hook' };
   print(`Project memory, loaded automatically${source === 'compact' ? ' because the conversation was just compacted' : ''}. Search it with the memory tool find before you rely on what you remember.\n`);
   print(runTool(store, 'start', { key: 'main' }, caller));
 }
 
 let store;
+let database;
+let command;
+let logged = false;
 try {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
       db: { type: 'string' }, args: { type: 'string' }, session: { type: 'string' }, directory: { type: 'string' },
-      'dry-run': { type: 'boolean' }, removed: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      days: { type: 'string' }, 'dry-run': { type: 'boolean' }, removed: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
-  const [command, argument, ...extra] = positionals;
+  const [, argument, ...extra] = positionals;
+  [command] = positionals;
+  database = databaseFile(values.db);
   if (values.help || !command) print(HELP);
   else if (extra.length) fail(`Too many arguments: ${extra.join(' ')}`);
   else if (command === 'init') print(`Created ${createDatabase(values.db)}`);
   else if (command === 'migrate') {
     const { filename, migrated, items, backup } = await migrateDatabase(values.db);
     print(migrated ? `Upgraded ${filename}: ${count(items, 'item')}. The old database is kept at ${backup}` : `${filename} is already up to date`);
+  } else if (command === 'log') {
+    const days = Number(values.days ?? 30);
+    if (!(days > 0)) fail('--days must be a number above 0');
+    print(report(database, { days, session: values.session }));
   } else {
     store = openStore(values.db);
     const directory = path.resolve(values.directory ?? process.cwd());
-    if (command === 'backup') print(`Copied to ${await backupDatabase(store.db, path.resolve(argument ?? fail('Give the file to write')))}`);
+    if (command === 'backup') await backUp(store, argument);
     else if (command === 'import') importAll(store, argument, values.directory && directory, values['dry-run']);
     else if (command === 'erase') await erase(store, argument, directory, values.session, values.removed);
     else if (command === 'hook') hook(store);
@@ -152,10 +175,15 @@ try {
       try { args = JSON.parse(json); } catch { fail('--args must be valid JSON'); }
       if (args === null || typeof args !== 'object' || Array.isArray(args)) fail('--args must be a JSON object');
       const session = values.session ?? process.env.CLAUDE_CODE_SESSION_ID ?? process.env.CODEX_THREAD_ID ?? 'cli';
-      print(runTool(store, command, args, { session, dir: directory }));
+      logged = true;
+      print(runTool(store, command, args, { session, dir: directory, host: 'cli' }));
     } else fail(`Unknown command ${command}. See memory-cli --help`);
   }
 } catch (error) {
+  // A person at a terminal sees what went wrong. Cron, the hook and an agent's shell do not tell anyone.
+  const found = failure(error);
+  const issue = command === 'backup' ? 'no-backup' : command === 'hook' ? 'fault' : command in TOOLS ? found.issue : null;
+  if (database && issue && !logged) record(database, { ...found, issue, host: 'cli', session: process.env.CLAUDE_CODE_SESSION_ID, dir: process.cwd(), tool: `memory-cli ${command}` });
   process.stderr.write(`${error instanceof MemoryError ? error.code : 'CLI_ERROR'}: ${error.message}\n`);
   process.exitCode = 1;
 } finally {

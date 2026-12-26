@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { memory } from './helpers.js';
+import { memory, repository } from './helpers.js';
 
 const note = (name, about, content, more = {}) => ({ name, about, content, ...more });
 
@@ -376,6 +376,8 @@ test('no tool walks a whole table: every query reaches its rows through an index
   for (const args of [{ query: 'see rule' }, { query: 'a/' }, { query: '/' }, { kind: 'goal' }, { kind: 'note' }]) call('A', 'find', { ...args, ...main });
   for (const args of [{ name: 'a/b' }, { name: 'a/' }, { name: 'a/zzz' }, { name: 'a/c', history: true }]) call('B', 'read', args);
   call('A', 'start', { task: 'see rule', ...main });
+  call('A', 'feedback', { kind: 'bug', title: 'x', details: 'y' });
+  call('A', 'start', main, { dir: repository });
   const tables = [...seen].filter((sql) => /^\s*(SELECT|UPDATE|DELETE)/.test(sql));
   assert.ok(tables.length > 25, `${tables.length} different queries`);
   // items_global holds only the global items, so walking it is the short way.

@@ -34,6 +34,8 @@ personal to one session.
   changed until it has read the current version.
 - **Doubt is visible.** Items show their age, and an agent can mark one as
   doubtful or removed and say why.
+- **It says when it does not work.** Agents can file a ticket about the memory
+  itself, and what goes wrong is logged. Normal work logs nothing.
 - **Child agents on your terms.** The parent decides whether a child sees
   nothing, the shared items, or everything. "Nothing" is useful for an
   independent second opinion.

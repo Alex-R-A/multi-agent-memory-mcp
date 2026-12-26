@@ -18,15 +18,15 @@ const runAsync = (space, args) => new Promise((resolve) => {
 });
 const item = (name, content = 'text') => JSON.stringify({ name, about: `about ${name}`, content });
 
-test('the server lists seven tools, explains itself and answers in plain text', async (t) => {
+test('the server lists eight tools, explains itself and answers in plain text', async (t) => {
   const space = workspace(t);
   createDatabase(space.database);
   const { ready, request, call } = mcp(t, space.database, { cwd: space.project });
   assert.match((await ready).instructions, /^Memory shared by every agent[\s\S]*Before your first reply in a session, call start/);
   const { result } = await request('tools/list', {});
-  assert.deepEqual(result.tools.map((tool) => tool.name), ['start', 'find', 'read', 'write', 'edit', 'mark', 'children']);
+  assert.deepEqual(result.tools.map((tool) => tool.name), ['start', 'find', 'read', 'write', 'edit', 'mark', 'children', 'feedback']);
   assert.deepEqual(result.tools.map((tool) => tool.inputSchema), Object.values(TOOLS).map((tool) => tool.input));
-  assert.ok(JSON.stringify(result.tools).length < 9000, 'the definitions every session loads stay small');
+  assert.ok(JSON.stringify(result.tools).length < 9500, 'the definitions every session loads stay small');
   assert.equal(await call('write', { name: 'a/b', about: 'x', content: 'y' }), 'Saved a/b v1 (shared)');
   assert.match(await call('start'), new RegExp(`^1 item in memory for ${space.project}:`));
   assert.match(await call('write', { nam: 'a/b' }), /^!INVALID_ARGUMENT: write has no argument nam\./);

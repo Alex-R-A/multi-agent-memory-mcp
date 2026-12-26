@@ -21,6 +21,8 @@ export function firstLine(text, max = 200) {
 
 export const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 3).toWellFormed()}...` : text);
 
+export const slug = (text) => text.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '');
+
 export const count = (number, one, many = `${one}s`) => `${number.toLocaleString('en-US')} ${number === 1 ? one : many}`;
 
 export function age(time) {

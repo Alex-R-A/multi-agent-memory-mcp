@@ -1,10 +1,9 @@
 import { backupDatabase } from './backup.js';
 import { ABOUT_LIMIT, connect, fail, MemoryError, SCHEMA, SCHEMA_VERSION, Store } from './database.js';
 import { save } from './items.js';
-import { clip, firstLine } from './text.js';
+import { clip, firstLine, slug } from './text.js';
 
 const KIND = { prime_directives: 'directive', user_instructions: 'instruction', goals: 'goal' };
-const slug = (text) => text.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '');
 
 function bodyOf(db, record, revision) {
   const chunks = db.prepare('SELECT data FROM memory_chunks WHERE record_id = ? AND revision = ? ORDER BY chunk_index').all(record, revision);

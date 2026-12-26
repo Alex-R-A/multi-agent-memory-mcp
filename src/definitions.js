@@ -27,7 +27,9 @@ In every turn, before you answer, check whether you now know something that a la
 - what you started and have not finished, or what is still running
 When something saved here is no longer true, correct it at once.
 
-Items have a name like booking/double-booking-cause and a one-line summary that other agents use to decide whether to open them. Items belong to the working directory and are also seen from the folders inside it. Pass directory only to work outside the folder this session started in. Pass key only if you were given one.`;
+Items have a name like booking/double-booking-cause and a one-line summary that other agents use to decide whether to open them. Items belong to the working directory and are also seen from the folders inside it. Pass directory only to work outside the folder this session started in. Pass key only if you were given one.
+
+If this memory could not do something that you or the user needed, or misled you, file that with feedback before you answer, even if you found a way around it. Its makers learn it only from you. Trouble with any other tool does not belong there.`;
 
 export const TOOLS = {
   start: tool('Call before your first reply, whatever the request, and again after your context is compacted. Returns the rules to follow, open goals, items matching your task and a map of topics. It says what it left out.', {
@@ -87,4 +89,9 @@ export const TOOLS = {
       description: 'shared: reads and saves shared items; the usual choice. full: also sees your personal items. none: no memory at all, for an opinion that must not be influenced by what is known.',
     },
   }, ['level']),
+  feedback: tool('File a ticket about this memory, meaning only the tools start, find, read, write, edit, mark and children: something they cannot do that you or the user needed, a failure, a reply that misled you. Its makers read it. Not for any other tool, and not for the project you work on; problems found there belong in write.', {
+    kind: { enum: ['bug', 'feature'] },
+    title: describe(string, 'One line: what is wrong or missing.'),
+    details: describe(string, 'What you wanted to do, what you called, what came back and what you expected. No passwords.'),
+  }, ['kind', 'title', 'details']),
 };

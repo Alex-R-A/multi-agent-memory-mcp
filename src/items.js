@@ -265,7 +265,10 @@ function index(store, item, stored, text) {
 
 // Without the right key a secret's summary and state can still change; only the check for a repeated password is skipped.
 function unsealed(store, row) {
-  try { return textOf(store, row); } catch { return ''; }
+  try { return textOf(store, row); } catch {
+    store.issue('secret-unchecked');
+    return '';
+  }
 }
 
 // Turning an ordinary note into a secret must not leave the password readable in its history or in the search index,
