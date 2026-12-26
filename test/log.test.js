@@ -202,6 +202,19 @@ test('the server logs what never reaches a tool', async (t) => {
   assert.deepEqual(logOf({ database: `${space.database}x` }).map(({ code }) => code), ['DATABASE_NOT_FOUND']);
 });
 
+test('the server recognises Claude Code, and logs when it does not say which session is calling', async (t) => {
+  const space = memory(t);
+  const modernClient = { name: 'claude-code', version: '2.1.358' };
+  const named = mcp(t, space.database, { cwd: space.project, modernClient, env: { ...environment, CLAUDE_CODE_SESSION_ID: 'S1' } });
+  await named.call('start');
+  assert.match(await named.call('feedback', ticket), /^Filed/);
+  space.call('M', 'start', {}, { dir: repository });
+  assert.match(space.call('M', 'read', { name: 'ticket/read-cuts-long-lines' }, { dir: repository }), /by session S1, claude-code 2\.1\.358\./);
+  assert.deepEqual(logOf(space), []);
+  await mcp(t, space.database, { cwd: space.project, modernClient }).call('start');
+  assert.deepEqual(logOf(space).map(({ issue, host }) => [issue, host]), [['no-session', 'claude-code 2.1.358']]);
+});
+
 // Last, because the server process remembers that its log failed.
 test('a log that cannot be written stops nothing, and is reported itself', (t) => {
   const space = memory(t, agent);

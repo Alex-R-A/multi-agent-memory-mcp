@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
+import { CLIENT_INFO_META_KEY, fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { databaseFile, MemoryError, openStore } from './database.js';
 import { INSTRUCTIONS, TOOLS } from './definitions.js';
@@ -58,7 +58,8 @@ try {
       const annotations = { readOnlyHint: name === 'start' || name === 'find', destructiveHint: false, openWorldHint: false };
       server.registerTool(name, { description, inputSchema: fromJsonSchema(input, accept), annotations }, async (args, context) => {
         try {
-          const { name: client = 'unknown', version = '' } = server.server.getClientVersion() ?? {};
+          // Newer clients say who they are in every request, older ones once when they connect.
+          const { name: client = 'unknown', version = '' } = context.mcpReq.envelope?.[CLIENT_INFO_META_KEY] ?? server.server.getClientVersion() ?? {};
           const host = `${client} ${version}`.trim();
           return { content: [{ type: 'text', text: runTool(store, name, args ?? {}, { ...callerOf(context.mcpReq._meta, host), host }) }] };
         } catch (error) {

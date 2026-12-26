@@ -38,7 +38,10 @@ export function memory(t, options = {}) {
   return { ...space, store, call };
 }
 
-export function mcp(t, database, { env = environment, cwd = repository } = {}) {
+// Clients of the 2026 protocol, such as Claude Code, do not introduce themselves first. They say who they are in every request.
+const envelope = (clientInfo) => ({ 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': clientInfo, 'io.modelcontextprotocol/clientCapabilities': {} });
+
+export function mcp(t, database, { env = environment, cwd = repository, modernClient } = {}) {
   const child = spawn(process.execPath, [path.join(repository, 'src', 'server.js'), '--db', database], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   const pending = new Map();
   let next = 1;
@@ -60,12 +63,13 @@ export function mcp(t, database, { env = environment, cwd = repository } = {}) {
     pending.set(id, { resolve, reject });
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
   });
-  const ready = request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } }).then((reply) => {
+  const ready = modernClient ? Promise.resolve() : request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } }).then((reply) => {
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
     return reply.result;
   });
-  const call = async (name, args = {}, meta) => {
+  const call = async (name, args = {}, given) => {
     await ready;
+    const meta = modernClient ? { ...envelope(modernClient), ...given } : given;
     const { result, error } = await request('tools/call', { name, arguments: args, ...(meta ? { _meta: meta } : {}) });
     if (error) throw new Error(JSON.stringify(error));
     return `${result.isError ? '!' : ''}${result.content[0].text}`;
