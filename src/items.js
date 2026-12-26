@@ -28,7 +28,7 @@ export function physicalDirectory(given, mustExist) {
 
 // What a caller may see from a directory: its own folder, the folders above it, the folders inside it, and global items.
 const NEARBY = '(i.dir IN (SELECT value FROM json_each(:up)) OR (i.dir > :from AND i.dir < :to) OR i.global = 1)';
-const PLACE = `${NEARBY}
+export const PLACE = `${NEARBY}
   AND (i.owner IS NULL OR i.owner IN (:own, :session))`;
 export const VISIBLE = `i.state != 'removed' AND ${PLACE}`;
 

@@ -67,10 +67,10 @@ test('notes of the home folder are skipped unless it is named, because every pro
 test('a note holding a password is left out and named, and ordinary talk about passwords is not', (t) => {
   const { call, ...space } = memory(t);
   const folder = claudeHome(space);
-  const held = ['ssh via `sshpass -p heron host`', 'curl -u admin:heron1 http://x', 'mongodb://root:heron@db/x', 'password: heron77', 'token sk-abcdefghijklmnop1234',
+  const held = ['ssh via `sshpass -p heron host`', 'curl -u admin:heron1 http://x', 'mongodb://root:heron@db/x', 'password: heron77', 'DB_PASSWORD=heron-77x', 'export GITHUB_TOKEN="heron77abc"', 'token sk-abcdefghijklmnop1234',
     '-----BEGIN RSA PRIVATE KEY-----'];
   held.forEach((text, k) => writeFileSync(path.join(folder, `held-${k}.md`), `Deploy: ${text}`));
-  const fine = ['the password is hard-coded in the script', 'use sshpass -p "$PASS"', 'mongodb://user:<password>@db', 'log in at https://x.local/login:8080/a', 'secret: ask the user'];
+  const fine = ['CACHE_KEY=user:42', 'export MEMORY_KEY="$(security find)"', 'API_KEY=<yours1>', 'the password is hard-coded in the script', 'use sshpass -p "$PASS"', 'mongodb://user:<password>@db', 'log in at https://x.local/login:8080/a', 'secret: ask the user'];
   fine.forEach((text, k) => writeFileSync(path.join(folder, `fine-${k}.md`), text));
   assert.equal(cli(space, ['import', 'claude', '--dry-run']).stdout.match(/NOT IMPORTED/g).length, held.length);
   const { stdout } = cli(space, ['import', 'claude']);

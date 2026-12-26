@@ -93,7 +93,7 @@ Other agents often read only the summary, so an old fact there does more harm th
 
 ## News From Other Agents
 
-Agents working at the same time do not think of looking for what the others did meanwhile. Each reply therefore ends with the items others saved since the session's last call: the newest three, then a count. Items the reply already shows are left out. The last look is kept in the server process for each folder, because a look at one project says nothing about another; after a session was resumed it is the newest version of that folder's items recorded in `seen`. On 12,000 notes this adds about 1 ms to a call that has news, and 5 ms if everything is new.
+Agents working at the same time do not think of looking for what the others did meanwhile. Each reply therefore ends with the items others saved since the session's last call: the newest three, then a count. Items the reply already shows are left out. A removed item is named with the reason, unless it was also created since then: in a trial, one of five Haiku sessions noticed that a decision it had relied on was withdrawn, and all ten did once the reply said so. The last look is kept in the server process for each folder, because a look at one project says nothing about another; after a session was resumed it is the newest version of that folder's items recorded in `seen`. The query starts from the new versions and not from the items in view. On 12,000 notes it adds 0.2 ms when one item is new, and about 35 ms if all 12,000 are.
 
 ## Search
 

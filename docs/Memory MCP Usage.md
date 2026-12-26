@@ -17,7 +17,15 @@ Register `node /absolute/path/to/memory_mcp/src/server.js` with each MCP client 
 
 ### Encrypted Secrets
 
-Items of the kind `secret` are encrypted with a key taken from the environment variable `MEMORY_KEY`. Without it they cannot be opened or saved, and everything else keeps working. On this computer the key is in the login keychain, and `~/.zshrc` loads it from there, so it is not written in any file:
+Items of the kind `secret` are encrypted with a key taken from the environment variable `MEMORY_KEY`. Without it they cannot be opened or saved, and everything else keeps working. The key can be any long random text. It is best kept in a password store and not in a file.
+
+For example, on macOS this creates a key in the login keychain. Run it once: a new key cannot open the secrets saved with the old one.
+
+```sh
+security add-generic-password -a "$USER" -s memoria-maxima-mcp -w "$(openssl rand -base64 32)"
+```
+
+This line in `~/.zshrc` then loads it in every terminal:
 
 ```sh
 export MEMORY_KEY="$(security find-generic-password -s memoria-maxima-mcp -w 2>/dev/null)"
@@ -73,7 +81,7 @@ The window was made small for this, so each compaction happened at about 35,000 
 
 | Tool | Use |
 | --- | --- |
-| `start` | Rules to follow, open goals, items that match the task, newest items and a map of topics. Short matches are shown in full. At most 8,000 characters. |
+| `start` | Rules to follow, each with its summary, open goals, items that match the task, newest items and a map of topics. Short matches are shown in full. At most 8,000 characters. |
 | `find` | Search names, summaries, tags and full text. `booking/` lists a topic, `/` lists all topics, `kind` filters. |
 | `read` | Open one item, several, whole topics, or a mix of them. Shows linked items, earlier versions and the reasons for changes. |
 | `write` | Save a new item, copy a file into memory, or replace an item. A new summary without a text changes only the summary of an existing item. |
@@ -87,7 +95,7 @@ An item belongs to a folder. It is seen from that folder, from every folder insi
 
 Changing something that exists needs a reason, which is kept in its history. An agent cannot replace an item that another agent changed unless it has read the current version, even if it made a small change of its own in between. Nothing is lost by `removed`: the history stays and `mark` can bring the item back.
 
-A reply ends with what other agents saved since the session's last call for the same folder, at most three items and a count of the rest. An agent that makes no call is not told.
+A reply ends with what other agents saved or removed since the session's last call for the same folder, at most three items and a count of the rest. For a removed item it gives the reason. An agent that makes no call is not told.
 
 ### Child Agents
 
@@ -113,7 +121,7 @@ Tools take a JSON object, or read it from standard input with `--args -`. A fail
 | `hook` | Print what `start` returns, for the hook above. |
 | `erase NAME` | Destroy an item and its history. Asks a person at a terminal to type the name. Finds personal items too; when several sessions have one of that name, `--session` chooses. Earlier backups still contain it. |
 
-Both imports accept `--dry-run` and `--directory`, and can be repeated: they add new notes, update changed ones, and leave alone any item an agent has changed since. A note that seems to hold a password or key is not imported but listed, because every agent could then read it. The check knows the usual forms, not every possible one. Notes of the home folder are skipped unless `--directory` names it, since every project below would see them.
+Both imports accept `--dry-run` and `--directory`, and can be repeated: they add new notes, update changed ones, and leave alone any item an agent has changed since. A note that seems to hold a password or key is not imported but listed, because every agent could then read it. The check knows the usual forms, such as `password: ...` and `DB_PASSWORD=...`, not every possible one. Notes of the home folder are skipped unless `--directory` names it, since every project below would see them.
 
 Backups are not automatic. History protects against a bad change, not against losing the file.
 

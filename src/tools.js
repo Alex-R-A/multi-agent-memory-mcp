@@ -5,7 +5,7 @@ import { ABOUT_ACCEPTED, ABOUT_LIMIT, fail, KINDS, LEVELS, NAME_LIMIT, RULES } f
 import { TOOLS } from './definitions.js';
 import {
   byId, bytesOf, close, countVisible, find as findItem, goals, isAbove, isCurrent, links, LISTED, locate, markSeen, nearest,
-  physicalDirectory, placeGoal, REMOVED, save, scope, search, seenVersion, textOf, tidyName, unread, version, VISIBLE,
+  physicalDirectory, PLACE, placeGoal, REMOVED, save, scope, search, seenVersion, textOf, tidyName, unread, version, VISIBLE,
 } from './items.js';
 import { fingerprint, looksSecret } from './secrets.js';
 import { age, clip, count, oneLine, size, words } from './text.js';
@@ -124,7 +124,9 @@ function start(store, args, { place, who, dir, opened }) {
     let listed = 0;
     for (const rule of rules) {
       const text = textOf(store, version(store, rule));
-      const body = text !== null && text.length <= Math.min(room, 800) ? text : `${rule.about} (summary; open it before acting on it)`;
+      // The summary often is the rule itself, and the text only says where it comes from.
+      const body = text === null || text.length > Math.min(room, 800) ? `${rule.about} (summary; open it before acting on it)`
+        : oneLine(text).toLowerCase().includes(rule.about.toLowerCase()) ? text : `${rule.about}\n    ${text.trim().replaceAll('\n', '\n    ')}`;
       const where = rule.global ? ', global' : isAbove(rule, place) ? '' : `, only for work in ${path.relative(dir, rule.dir)}`;
       const entry = `- ${rule.name} [${rule.kind}${where}, saved ${age(rule.updated_at)}${rule.author === who.author ? ' by you' : ''}]: ${body}`;
       if (entry.length > room || !add(entry)) break;
@@ -630,11 +632,14 @@ const lookedAt = (store, who, dir) => store.looks.get(look(who, dir)) ?? store.g
 
 function news(store, { who, place, since }, reply) {
   if (since === null || since === newestVersion(store)) return reply;
+  // It starts from the new versions, which are few. A removal is news too, but not of an item that came and went meanwhile.
   const rows = store.all(`SELECT i.* FROM versions v JOIN items i ON i.id = v.item
-    WHERE v.rowid > :since AND v.author != :me AND i.author != :me AND ${LISTED} GROUP BY i.id ORDER BY max(v.rowid) DESC`, { ...place.bind, since, me: who.author })
+    WHERE v.rowid > :since AND v.author != :me AND i.author != :me AND ${PLACE}
+      AND (i.state != 'removed' OR (SELECT e.rowid FROM versions e WHERE e.item = i.id AND e.version = 1) <= :since)
+    GROUP BY i.id ORDER BY max(v.rowid) DESC`, { ...place.bind, since, me: who.author })
     .filter((item) => !reply.includes(item.about));
   if (!rows.length) return reply;
-  return `${reply}\n\nSaved by other agents since your last call:\n${rows.slice(0, 3).map((item) => `  ${brief(item)}`).join('\n')}${rows.length > 3 ? `\n  and ${rows.length - 3} more` : ''}`;
+  return `${reply}\n\nSaved by other agents since your last call:\n${rows.slice(0, 3).map((item) => `  ${brief(item)}${item.state === 'removed' ? `, because: ${clip(version(store, item).why ?? 'not given', 200)}` : ''}`).join('\n')}${rows.length > 3 ? `\n  and ${rows.length - 3} more` : ''}`;
 }
 
 const READERS = { start, find, read };

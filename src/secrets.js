@@ -76,6 +76,7 @@ const CREDENTIALS = [
   /\bsshpass\s+-p\s*["']?[^\s<$`"']/,
   /\s(?:-u|--user)[\s=]+["']?[\w.@-]+:[^\s<$"'`]{3,}/,
   /\b\w+:\/\/[^\s:/@<$`]+:[^\s:/@<>{}$*`]{3,}@/,
+  /\b[A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)\s*=\s*["']?(?=[^\s"'`]*\d)(?=[^\s"'`]*[a-zA-Z])[^\s"'`<$]{8,}/,
   /\b(?:password|passwd|passphrase|pwd|api[_ -]?key|secret)\b["'`*]*\s*(?:[:=]|\bis\b)\s*["'`]*(?=[^\s"'`,;)]*\d)(?=[^\s"'`,;)]*[a-z])[^\s"'`,;)<$]{6,}/i,
 ];
 export const holdsCredential = (text) => CREDENTIALS.some((pattern) => pattern.test(text));

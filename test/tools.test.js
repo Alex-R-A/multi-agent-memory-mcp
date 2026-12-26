@@ -540,6 +540,29 @@ test('correcting a secret never carries the new password into its readable summa
   assert.match(call('A', 'read', { name: 'ops/door' }), /code 8820/);
 });
 
+test('what another agent removed is news, with the reason', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('queue/choice', 'We use pg-boss', 'x', { kind: 'decision' }));
+  call('B', 'find', { query: 'zebra' });
+  call('A', 'mark', { name: 'queue/choice', state: 'removed', why: 'it has no delayed jobs' });
+  call('A', 'write', note('queue/draft', 'Try three queues', 'x'));
+  call('A', 'mark', { name: 'queue/draft', state: 'removed', why: 'never mind' });
+  call('A', 'write', note('mine/step', 'Personal step', 'x', { personal: true }));
+  call('A', 'mark', { name: 'mine/step', state: 'removed', why: 'done with it' });
+  const reply = call('B', 'find', { query: 'zebra' });
+  assert.match(reply, /since your last call:\n  queue\/choice \[decision, removed\]: We use pg-boss, because: it has no delayed jobs$/, 'only what B could know');
+  assert.doesNotMatch(call('B', 'find', { query: 'zebra' }), /pg-boss/, 'told once');
+});
+
+test('start shows the rule itself, not only the text that explains it', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('kiosk/setup', 'Add no new packages', 'Said by the user in March.\nFor every branch.', { kind: 'instruction' }));
+  call('A', 'write', note('api/times', 'All times in UTC', 'All times in UTC, because clocks change.', { kind: 'directive' }));
+  const reply = call('B', 'start');
+  assert.match(reply, /kiosk\/setup \[instruction, saved just now\]: Add no new packages\n    Said by the user in March\.\n    For every branch\./);
+  assert.match(reply, /api\/times \[directive, saved just now\]: All times in UTC, because clocks change\./, 'not twice');
+});
+
 test('looking at another project does not use up the news of this one', (t) => {
   const { call, other, store } = memory(t);
   call('B', 'start');
