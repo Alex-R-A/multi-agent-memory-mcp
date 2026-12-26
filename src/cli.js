@@ -35,6 +35,9 @@ Upkeep:
   --directory DIR   project folder (default: the current folder)
 `;
 
+// Whoever reads the output may stop early, as `head` does. That is no failure of the command.
+process.stdout.on('error', (error) => { if (error.code !== 'EPIPE') throw error; });
+
 const print = (text) => process.stdout.write(`${text}\n`);
 
 const reportSecret = (files) => files.forEach((file) =>

@@ -80,6 +80,19 @@ test('the command line shares the store, reads arguments from a pipe and reports
   assert.match(run(space, ['nonsense']).stderr, /Unknown command/);
 });
 
+test('output that nobody reads to the end is not a failure', async (t) => {
+  const space = workspace(t);
+  createDatabase(space.database);
+  const args = [cli, '--db', space.database, '--directory', space.project, 'write', '--session', 'S', '--args', item('a/b', 'kept')];
+  const child = spawn(process.execPath, args, { env: environment, stdio: ['ignore', 'pipe', 'pipe'] });
+  child.stdout.destroy();
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+  const code = await new Promise((resolve) => child.once('close', resolve));
+  assert.deepEqual({ code, stderr }, { code: 0, stderr: '' });
+  assert.match(run(space, ['read', '--args', '{"name":"a/b"}']).stdout, /kept/);
+});
+
 test('processes writing at the same time lose nothing', async (t) => {
   const space = workspace(t);
   createDatabase(space.database);
