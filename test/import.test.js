@@ -84,7 +84,7 @@ test('Serena notes keep their names and an unknown source is refused', (t) => {
   mkdirSync(path.join(space.project, '.serena/memories/api'), { recursive: true });
   writeFileSync(path.join(space.project, '.serena/memories/api/login.md'), '# Login\n\nUse the token header.');
   writeFileSync(path.join(space.project, '.serena/memories/empty.md'), '\n');
-  assert.match(cli(space, ['import', 'serena']).stdout, /1 added.*skipped, empty or with too long a name: .*empty\.md/);
+  assert.match(cli(space, ['import', 'serena']).stdout, /1 added.*skipped, empty, with too long a name or with the name of another: .*empty\.md/);
   assert.match(call('A', 'read', { name: 'api/login' }), /Login: Use the token header\./);
   assert.match(cli(space, ['import', 'other']).stderr, /import claude or import serena/);
 });
@@ -95,4 +95,47 @@ test('an encoded project name leads back to every folder that fits it', (t) => {
   assert.deepEqual(decodeProject(encode(path.join(root, 'my', 'app.v2')), root).sort(), [path.join(root, 'my', 'app.v2')]);
   assert.deepEqual(decodeProject(encode(path.join(root, 'my-app')), root).sort(), [path.join(root, 'my-app'), path.join(root, 'my_app')]);
   assert.deepEqual(decodeProject(encode(path.join(root, 'gone')), root), []);
+});
+
+test('a note that was renamed here does not come back under its old name', (t) => {
+  const { call, ...space } = memory(t);
+  claudeHome(space);
+  cli(space, ['import', 'claude']);
+  call('A', 'read', { name: 'project/clock' });
+  assert.match(call('A', 'edit', { name: 'project/clock', rename: 'time/zone', about: 'The clock uses local time', why: 'measured' }), /^Saved/);
+  assert.match(cli(space, ['import', 'claude']).stdout, /0 added, 0 updated, .* 1 kept/);
+  assert.match(call('A', 'read', { name: 'project/clock' }), /^time\/zone [\s\S]*local time/);
+});
+
+test('two notes whose names become the same do not replace each other', (t) => {
+  const { call, ...space } = memory(t);
+  const folder = path.join(space.project, '.serena/memories');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(path.join(folder, 'a b.md'), 'First text');
+  writeFileSync(path.join(folder, 'a-b.md'), 'Second text');
+  for (const expected of [/1 added, 0 updated.*name of another: .*a-b\.md/, /0 added, 0 updated, 1 unchanged.*name of another: .*a-b\.md/]) assert.match(cli(space, ['import', 'serena']).stdout, expected);
+  assert.match(call('A', 'read', { name: 'a-b' }), /v1[\s\S]*First text/);
+});
+
+test('a second import names the notes whose news it did not bring over', (t) => {
+  const { call, ...space } = memory(t);
+  const folder = claudeHome(space);
+  cli(space, ['import', 'claude']);
+  for (const name of ['project/clock', 'note/plain']) call('A', 'mark', { name, state: 'working' });
+  writeFileSync(path.join(folder, 'clock.md'), '---\nname: clock\ndescription: The clock uses UTC\ntype: project\n---\nSTOP: the customer cancelled.');
+  const { stdout } = cli(space, ['import', 'claude']);
+  assert.match(stdout, /2 kept[\s\S]*KEPT AS IT IS HERE.*clock\.md \(project\/clock\)/);
+  assert.doesNotMatch(stdout, /KEPT AS IT IS HERE.*plain\.md/);
+});
+
+test('a note that changed its type is still the same note, and a folder named like a note does no harm', (t) => {
+  const { call, ...space } = memory(t);
+  const folder = claudeHome(space);
+  mkdirSync(path.join(folder, 'drafts.md'));
+  assert.match(cli(space, ['import', 'claude']).stdout, /3 added/);
+  writeFileSync(path.join(folder, 'clock.md'), '---\nname: clock\ndescription: The clock uses UTC\ntype: reference\n---\nUTC everywhere.');
+  assert.match(cli(space, ['import', 'claude']).stdout, /0 added, [12] updated/);
+  assert.match(call('A', 'read', { name: 'project/clock' }), /^reference\/clock /);
+  assert.match(call('A', 'find', { query: 'project/' }), /Nothing found/);
+  assert.match(cli(space, ['import', 'claude']).stdout, /0 added, 0 updated, 3 unchanged/);
 });

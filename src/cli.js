@@ -8,7 +8,7 @@ import { backupDatabase } from './backup.js';
 import { createDatabase, fail, MemoryError, openStore } from './database.js';
 import { TOOLS } from './definitions.js';
 import { claudeProjects, importNotes, serenaNotes } from './import.js';
-import { byId, destroy, find, locate, personalOwners, physicalDirectory, scope, tidyName } from './items.js';
+import { byId, destroy, find, locate, personalOwners, physicalDirectory, removedNamesakes, scope, tidyName } from './items.js';
 import { migrateDatabase } from './migrate.js';
 import { holdsCredential } from './secrets.js';
 import { count } from './text.js';
@@ -31,6 +31,7 @@ Upkeep:
   hook                      for a Claude Code SessionStart hook: prints what start returns
   erase NAME                destroy an item and its history for good; asks a person at a terminal
       --session ID          the session whose personal item it is, when several have one
+      --removed             the item of that name that was marked removed, not the present one
 
   --db FILE         database (default: MEMORY_MCP_DATABASE, then ~/.memory-mcp/memory.sqlite3)
   --directory DIR   project folder (default: the current folder)
@@ -65,16 +66,21 @@ function importAll(store, source, directory, dryRun) {
       reportSecret(notes.filter((note) => holdsCredential(`${note.about}\n${note.body}`)).map((note) => note.file));
       continue;
     }
-    const { added, updated, same, kept, skipped, secret } = importNotes(store, folder, notes, source);
-    print(`${folder}: ${added} added, ${updated} updated, ${same} unchanged, ${kept} kept because they changed here${skipped.length ? `, skipped, empty or with too long a name: ${skipped.join(', ')}` : ''}`);
+    const { added, updated, same, kept, skipped, secret, differ } = importNotes(store, folder, notes, source);
+    print(`${folder}: ${added} added, ${updated} updated, ${same} unchanged, ${kept} kept because they changed here${skipped.length ? `, skipped, empty, with too long a name or with the name of another: ${skipped.join(', ')}` : ''}`);
     reportSecret(secret);
+    for (const file of differ) print(`  KEPT AS IT IS HERE, but the note says something else: ${file}`);
   }
   print(`${count(total, 'note')} in ${count(jobs.length, 'project')}${dryRun ? '. Nothing was saved.' : ''}`);
 }
 
 // A person may erase any item. A shared one is found first, then the only personal one of that name.
-function toErase(store, name, directory, session) {
+function toErase(store, name, directory, session, removed) {
   const dir = physicalDirectory(directory, false);
+  if (removed) {
+    const place = scope(dir, { own: session ?? '', session: session ?? '' });
+    return { item: removedNamesakes(store, place, tidyName(name))[0] ?? fail(`No removed item named ${name}`, 'NOT_FOUND'), others: [] };
+  }
   const seenBy = (owner) => scope(dir, { own: owner, session: owner });
   const owners = session ? [session] : personalOwners(store, seenBy(''), tidyName(name));
   if (!session && (!owners.length || find(store, seenBy(''), tidyName(name)))) {
@@ -84,12 +90,14 @@ function toErase(store, name, directory, session) {
   return { item: locate(store, seenBy(owners[0]), name, { removed: true }), others: [] };
 }
 
-async function erase(store, name, directory, session) {
+async function erase(store, name, directory, session, removed) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) fail('Erasing cannot be undone, so it needs a person at a terminal. Agents: use mark with state="removed".', 'NOT_ALLOWED');
   if (!name) fail('Give the name of one item');
-  const { item, others } = store.read(() => toErase(store, name, directory, session));
+  const { item, others } = store.read(() => toErase(store, name, directory, session, removed));
   if (others.length) print(`Not included: a personal item of the same name. To erase it too, repeat with --session: ${others.join(', ')}`);
-  print(`${item.name}${item.owner ? `, a personal item of session ${item.owner},` : ''} in ${item.dir}\n  ${item.about}\nThis destroys the item and all ${item.version} of its versions. Backups made earlier still contain it.`);
+  const older = removedNamesakes(store, scope(item.dir, { own: item.owner ?? '', session: item.owner ?? '' }), item.name).filter((other) => other.id !== item.id && other.dir === item.dir);
+  if (older.length) print(`Not included: ${count(older.length, 'earlier item')} of the same name, marked removed. To erase one, repeat with --removed.`);
+  print(`${item.name}${item.state === 'removed' ? ', marked removed' : ''}${item.owner ? `, a personal item of session ${item.owner},` : ''} in ${item.dir}\n  ${item.about}\nThis destroys the item and all ${item.version} of its versions. Backups made earlier still contain it.`);
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
   const answer = await terminal.question('Type its name to erase it: ');
   terminal.close();
@@ -98,7 +106,13 @@ async function erase(store, name, directory, session) {
     if (byId(store, item.id)?.version !== item.version) fail('It changed meanwhile. Nothing was erased.', 'CHANGED');
     destroy(store, item);
   });
-  store.db.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE)');
+  // Until the file is rewritten and its log emptied, the deleted text can still be found on disk.
+  let clean = false;
+  try {
+    store.db.exec('VACUUM');
+    clean = !store.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy;
+  } catch { /* Another session holds the database. */ }
+  if (!clean) fail(`${item.name} is erased, but another session was using the database, so its text can still be on disk. End the other sessions, then run: sqlite3 "${store.db.location()}" "VACUUM; PRAGMA wal_checkpoint(TRUNCATE)"`, 'DATABASE_BUSY');
   print(`Erased ${item.name}`);
 }
 
@@ -115,7 +129,7 @@ try {
     allowPositionals: true,
     options: {
       db: { type: 'string' }, args: { type: 'string' }, session: { type: 'string' }, directory: { type: 'string' },
-      'dry-run': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      'dry-run': { type: 'boolean' }, removed: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
   const [command, argument, ...extra] = positionals;
@@ -130,7 +144,7 @@ try {
     const directory = path.resolve(values.directory ?? process.cwd());
     if (command === 'backup') print(`Copied to ${await backupDatabase(store.db, path.resolve(argument ?? fail('Give the file to write')))}`);
     else if (command === 'import') importAll(store, argument, values.directory && directory, values['dry-run']);
-    else if (command === 'erase') await erase(store, argument, directory, values.session);
+    else if (command === 'erase') await erase(store, argument, directory, values.session, values.removed);
     else if (command === 'hook') hook(store);
     else if (command in TOOLS) {
       const json = values.args === '-' ? readFileSync(0, 'utf8') : values.args ?? '{}';

@@ -4,8 +4,8 @@ import path from 'node:path';
 import { ABOUT_ACCEPTED, ABOUT_LIMIT, fail, KINDS, LEVELS, NAME_LIMIT, RULES } from './database.js';
 import { TOOLS } from './definitions.js';
 import {
-  byId, bytesOf, close, countVisible, find as findItem, goals, isAbove, isCurrent, links, LISTED, locate, markSeen, nearest,
-  physicalDirectory, PLACE, placeGoal, REMOVED, save, scope, search, seenVersion, textOf, tidyName, unread, version, VISIBLE,
+  byId, bytesOf, close, countVisible, goals, isAbove, isCurrent, links, LISTED, locate, locateToChange, markSeen, nearest,
+  physicalDirectory, PLACE, placeGoal, REMOVED, renamedFrom, save, scope, search, seenVersion, textOf, tidyName, unread, version, VISIBLE,
 } from './items.js';
 import { fingerprint, looksSecret } from './secrets.js';
 import { age, clip, count, oneLine, size, words } from './text.js';
@@ -103,7 +103,7 @@ function topics(store, place) {
 function start(store, args, { place, who, dir, opened }) {
   const totals = store.get(`SELECT count(*) AS items, count(*) FILTER (WHERE i.kind = 'decision') AS decisions,
     count(i.owner) AS personal FROM items i WHERE ${LISTED}`, place.bind);
-  const rules = store.all(`SELECT i.* FROM items i WHERE i.kind IN ('directive', 'instruction') AND i.state = 'open' AND ${LISTED}
+  const rules = store.all(`SELECT i.* FROM items i WHERE i.kind IN ('directive', 'instruction') AND i.state != 'done' AND ${LISTED}
     ORDER BY i.kind, i.id`, place.bind).sort((a, b) => isAbove(b, place) - isAbove(a, place));
   const open = goals(store, place).filter((goal) => goal.state !== 'done');
   const number = (value, unit) => (value ? count(value, unit) : `no ${unit}s`);
@@ -128,7 +128,7 @@ function start(store, args, { place, who, dir, opened }) {
       const body = text === null || text.length > Math.min(room, 800) ? `${rule.about} (summary; open it before acting on it)`
         : oneLine(text).toLowerCase().includes(rule.about.toLowerCase()) ? text : `${rule.about}\n    ${text.trim().replaceAll('\n', '\n    ')}`;
       const where = rule.global ? ', global' : isAbove(rule, place) ? '' : `, only for work in ${path.relative(dir, rule.dir)}`;
-      const entry = `- ${rule.name} [${rule.kind}${where}, saved ${age(rule.updated_at)}${rule.author === who.author ? ' by you' : ''}]: ${body}`;
+      const entry = `- ${rule.name} [${rule.kind}${rule.state === 'doubtful' ? ', doubtful' : ''}${where}, saved ${age(rule.updated_at)}${rule.author === who.author ? ' by you' : ''}]: ${body}`;
       if (entry.length > room || !add(entry)) break;
       room -= entry.length;
       listed++;
@@ -154,8 +154,13 @@ function start(store, args, { place, who, dir, opened }) {
     const entries = [];
     let room = left - tail - 200 - keep;
     for (const item of items) {
+      const before = [opened.length, whole];
       const text = entry(item, entries.length);
-      if (text.length + 1 > room) break;
+      if (text.length + 1 > room) {
+        // What was not shown was not read.
+        [opened.length, whole] = before;
+        break;
+      }
       room -= text.length + 1;
       entries.push(text);
       shown.add(item.id);
@@ -221,7 +226,8 @@ function pageOf(total, limit, page) {
 }
 
 function find(store, args, { place, dir }) {
-  const { kind = null, page = 1 } = args;
+  const { page = 1 } = args;
+  const kind = args.kind || null;
   const query = args.query?.trim();
   if (!query && !kind) fail('Give a query, a kind, or both');
   if (kind && !KINDS.includes(kind)) fail(`kind is one of ${KINDS.join(', ')}. To search tags, use query.`);
@@ -255,7 +261,7 @@ function find(store, args, { place, dir }) {
     : `No close match, only ${count(hits.length, 'weak one')}. Nearest 3:`];
   if (page === 1) {
     const every = hits.filter((hit) => hit.matched.length === wanted.length).length;
-    if (wanted.length === 1) out.push(`These are all the items containing "${wanted[0]}" or a longer form of it. Other spellings need another search.`);
+    if (wanted.length === 1) out.push(`These are all the items containing "${wanted[0]}" ${wanted[0].length > 3 ? 'or a longer form of it' : 'as a word of its own'}. Other spellings need another search.`);
     else if (every) out.push(`${count(every, 'item')} ${every === 1 ? 'has' : 'have'} all ${wanted.length} words, listed among the first.`);
     else out.push(`No item has all your words. Items with each word or a longer form: ${wanted.map((word) => `${word} ${hits.filter((hit) => hit.matched.includes(word)).length}`).join(', ')}.`);
   }
@@ -271,6 +277,7 @@ function readSeveral(store, args, context) {
   const { place, dir } = context;
   if (args.lines || args.match || args.version || args.save_to || args.history) fail('lines, match, history, version and save_to need a single name');
   const named = Array.isArray(args.name);
+  const asked = new Set((named ? args.name : []).filter((name) => !isTopic(name)).map((name) => locate(store, place, name, { removed: true }).id));
   const items = [...new Map((named ? args.name : [args.name]).flatMap((name) => (isTopic(name) ? inTopic(store, place, name)
     : [locate(store, place, name, { removed: true })])).map((item) => [item.id, item])).values()];
   if (!items.length) fail(named ? 'name is empty' : `No topic ${args.name}`, named ? 'INVALID_ARGUMENT' : 'NOT_FOUND');
@@ -278,7 +285,7 @@ function readSeveral(store, args, context) {
   const out = [];
   const rest = [];
   for (const item of items) {
-    const locked = item.kind === 'secret' && !named;
+    const locked = item.kind === 'secret' && !asked.has(item.id);
     const text = locked ? '(secret; open it by its own name)'
       : item.size > Math.min(left, TOPIC_ITEM_LIMIT) ? null : textOf(store, version(store, item)) ?? '(not text; use save_to to get the file)';
     if (text === null) {
@@ -388,7 +395,8 @@ function read(store, args, context) {
   const old = row.version !== item.version;
   if (args.save_to !== undefined) return saveTo(store, row, item, args.save_to, dir);
   const text = textOf(store, row);
-  if (!old) context.opened.push(item);
+  // A few matching lines are not enough to replace the whole text.
+  if (!old && args.match === undefined) context.opened.push(item);
   const head = old
     ? `${item.name}  v${row.version} of ${item.version}, NOT CURRENT, saved ${age(row.at)}. Read without version for the current text.\n    ${row.about}`
     : line(item, dir);
@@ -456,19 +464,21 @@ function validAbout(given) {
 
 const validTags = (tags) => JSON.stringify([...new Set(tags.map((tag) => tag.trim()).filter(Boolean))].slice(0, 50).map((tag) => clip(tag, 100)));
 
-function loadFile(args, dir) {
+function loadFile(store, args, dir) {
   if (args.content !== undefined) fail('Give content or file, not both');
   const file = path.resolve(dir, args.file);
   if (!existsSync(file) || !statSync(file).isFile()) fail(`No file at ${file}. Relative paths start at ${dir}.`, 'NO_SUCH_FILE');
-  const secret = args.kind === 'secret';
-  if (!secret && (looksSecret(realpathSync.native(file)) || looksSecret(file))) {
+  // Opening and closing these files here drops SQLite's locks on them. Another process could then delete the log that this
+  // one still writes to, and what is saved afterwards would reach nobody.
+  const own = store.db.location();
+  if ([own, `${own}-wal`, `${own}-shm`].includes(realpathSync.native(file))) fail('That file is this memory itself. To copy it, use: memory-cli backup FILE', 'NOT_ALLOWED');
+  if (args.kind !== 'secret' && (looksSecret(realpathSync.native(file)) || looksSecret(file))) {
     fail('That looks like a file holding passwords or keys. Not saved: every session could read it. Save what is needed with kind="secret".', 'LOOKS_SECRET');
   }
   if (statSync(file).size > FILE_LIMIT) fail('Files are limited to 16 MB', 'TOO_LARGE');
   const bytes = readFileSync(file);
   const hash = createHash('sha256').update(bytes).digest('hex');
-  // A secret keeps no fingerprint, because a short password could be guessed from it.
-  return { bytes, hash, source: secret ? null : JSON.stringify({ path: file, hash }) };
+  return { bytes, hash, source: JSON.stringify({ path: file, hash }) };
 }
 
 const repeated = (store, item, call) => item && version(store, item).call === call;
@@ -495,9 +505,13 @@ function write(store, args, { place, who, dir, call, file }) {
   const given = file || args.content?.trim();
   const keep = Boolean(prior && !given && textOf(store, version(store, prior)) !== prior.about);
   if (!given && (kind === 'secret' || prior?.kind === 'secret') && !(keep && kind === prior.kind)) fail('content is required: the password, token or key itself, and what is needed to use it');
+  if (prior?.kind === 'secret' && kind !== 'secret') {
+    fail(`${prior.name} is a secret. As a ${kind} its text would be readable for everyone and in every search. Nothing was saved. Leave kind out to keep it encrypted, or save what is not secret under another name.`, 'NOT_ALLOWED');
+  }
   const body = file ? file.bytes : keep ? undefined : args.content?.trim() ? args.content : about;
   const saved = file ? `, ${size(file.bytes.length)} copied from the file` : '';
-  const common = { about, kind, source: keep ? prior.source : file?.source ?? null };
+  // A secret keeps no fingerprint of its file, because a short password could be guessed from it.
+  const common = { about, kind, source: kind === 'secret' ? null : keep ? prior.source : file?.source ?? null };
   const position = () => (kind === 'goal' ? placeGoal(store, prior ? scope(prior.dir, who) : place, args, prior?.id) : null);
   if (prior) {
     const next = save(store, {
@@ -507,14 +521,15 @@ function write(store, args, { place, who, dir, call, file }) {
       position: kind === 'goal' && prior.kind === 'goal' && args.before === undefined ? prior.position : position(),
     }, body, { why: args.why.trim(), author: who.author, call });
     const where = next.dir === dir ? '' : next.global ? ', the global item' : ` in ${next.dir}`;
-    return `Saved ${next.name} v${next.version}${where}${saved}${prior.state === 'doubtful' ? '. It was marked doubtful; it is open again' : ''}${keep ? '. Only the summary was changed; to replace the text, pass content' : ''}`;
+    return `Saved ${next.name} v${next.version}${where}${saved}${reach(prior, next)}${prior.state === 'doubtful' ? '. It was marked doubtful; it is open again' : prior.state === 'done' ? '. It is still marked done; if there is work left, mark it open' : ''}${keep ? '. Only the summary was changed; to replace the text, pass content' : ''}`;
   }
+  const former = renamedFrom(store, place, name);
   const topic = name.includes('/') ? `${name.split('/')[0].toLowerCase()}/` : null;
   const related = topic ? search(store, place, `${name.replace(/[/_-]/g, ' ')} ${about}`)
     .filter((hit) => hit.dir === dir && hit.strength >= 0.3 && hit.name.toLowerCase().startsWith(topic)).slice(0, 3) : [];
   save(store, { dir, name, ...common, tags: validTags(args.tags ?? []), owner: args.personal ? who.own : null, global: args.global ? 1 : 0,
     position: position() }, body, { why: args.why?.trim() || null, author: who.author, call });
-  return `Saved ${name} v1 (${args.personal ? 'personal' : args.global ? 'shared, global' : 'shared'})${saved}${related.length
+  return `Saved ${name} v1 (${args.personal ? 'personal' : args.global ? 'shared, global' : 'shared'})${saved}${former && former.state !== 'removed' && isAbove(former, place) ? `\n${former.name} had this name before. If both say the same, remove one.` : ''}${related.length
     ? `\nAlso under ${topic} If this makes one of them wrong, edit or mark it:\n${related.map((hit) => `  ${hit.name}: ${byId(store, hit.id).about}`).join('\n')}` : ''}`;
 }
 
@@ -527,8 +542,37 @@ function corrected(about, old, added, all) {
   return fits && (times === 1 || (all && times)) ? next : undefined;
 }
 
-function edit(store, args, { place, who, call }) {
-  const item = locate(store, place, args.name);
+const changedSince = (store, { who, since }, item) => item.author !== who.author && (seenVersion(store, who.author, item) !== undefined ||
+  (since !== null && store.get('SELECT rowid AS place FROM versions WHERE item = ? AND version = ?', item.id, item.version).place > since));
+
+// Who can see an item is easily changed by mistake, for example by a client that fills in every flag.
+const reach = (before, after) => (before.owner && !after.owner ? '. Every agent in this project can see it now'
+  : before.global && !after.global ? `. It is no longer global: only agents in ${after.dir} see it` : !before.global && after.global ? '. Every project sees it now' : '');
+
+// What is saved does not show in the news, because its last change is now one's own.
+function meanwhile(store, { who, since }, item, state) {
+  if (state === 'working' && item.state === 'working') {
+    // Who took it, which is not always who changed it last.
+    const taken = store.get(`SELECT author, at FROM versions WHERE item = :item AND version >
+      ifnull((SELECT max(version) FROM versions WHERE item = :item AND state != 'working'), 0) ORDER BY version LIMIT 1`, { item: item.id });
+    if (taken.author !== who.author) return `\nAnother agent had already marked it working, ${age(taken.at)}. Do not both do the same work: ask the user, or take something else.`;
+  }
+  const last = store.get('SELECT rowid AS place, why FROM versions WHERE item = ? AND version = ?', item.id, item.version);
+  if (item.author === who.author || since === null || last.place <= since) return '';
+  return `\nAnother agent changed it after your last call${last.why ? `, because: ${clip(last.why, 200)}` : ''}. Its summary was: "${item.about}"`;
+}
+
+const whereOf = (item, dir) => (item.owner ? ' (your personal item)' : item.global ? ' (global)' : item.dir === dir ? '' : ` in ${path.relative(dir, item.dir)}`);
+
+function clashes(store, { id, dir, name, owner }) {
+  const other = store.get(`SELECT name FROM items WHERE dir = ? AND name = ? AND state != 'removed' AND ifnull(owner, '') = ? AND id != ?`,
+    dir, name, owner ?? '', id);
+  if (other) fail(`${other.name} is taken by another item`, 'ALREADY_EXISTS');
+}
+
+function edit(store, args, context) {
+  const { place, who, call, dir } = context;
+  const item = locateToChange(store, place, args.name, call);
   if (repeated(store, item, call)) return alreadyDone(item);
   guardOwner(who, item);
   guardRules(who, item.kind, true);
@@ -544,14 +588,21 @@ function edit(store, args, { place, who, call }) {
   if (old && !item.source) {
     const inText = textOf(store, version(store, item)).includes(old);
     if (inText) about ??= item.kind === 'secret' ? undefined : corrected(item.about, old, added, args.all);
-    else if (item.about.includes(old)) {
-      about ??= item.about.replaceAll(old, added);
+    else if (about === undefined && item.about.includes(old)) {
+      about = corrected(item.about, old, added, args.all);
+      if (about === undefined) fail(`The text of ${item.name} does not contain old. Its summary does, but not clearly once: "${item.about}". Pass the whole new about instead.`, 'NO_MATCH');
       old = added = undefined;
     }
   }
   if (args.personal && !item.owner) fail('A shared item cannot become personal, because others may have read it.');
   if (args.global && args.personal) fail('personal and global cannot both be true');
-  if (about !== undefined && old === undefined && !isCurrent(store, who, item)) {
+  // Some clients fill in every flag. Together these two mean nothing, and sharing cannot be undone.
+  if (args.personal === false && args.global === false && item.owner) {
+    fail('personal=false shows the item to every agent in this project for good. Nothing was done. Leave personal and global out to keep it yours, or leave only global out to share it.');
+  }
+  // An exact match proves knowledge of the text, not of the summary or the tags.
+  const blind = args.tags || (about !== undefined && old === undefined) || (args.about !== undefined && changedSince(store, context, item));
+  if (blind && !isCurrent(store, who, item)) {
     fail(`${item.name} is ${situation(store, who, item)}. Read it, then repeat this.`, 'READ_FIRST');
   }
   if (old !== undefined || about !== undefined || added === undefined) needReason(args, item);
@@ -570,9 +621,7 @@ function edit(store, args, { place, who, call }) {
   }
   const name = rename === undefined ? item.name : validName(rename);
   const owner = args.personal === false || args.global ? null : item.owner;
-  const clash = store.get(`SELECT name FROM items WHERE dir = ? AND name = ? AND state != 'removed' AND ifnull(owner, '') = ? AND id != ?`,
-    item.dir, name, owner ?? '', item.id);
-  if (clash) fail(`${clash.name} is taken`, 'ALREADY_EXISTS');
+  clashes(store, { ...item, name, owner });
   if (name.toLowerCase() !== item.name.toLowerCase()) {
     store.run('INSERT OR IGNORE INTO aliases (name, item) VALUES (?, ?)', item.name, item.id);
     store.run('DELETE FROM aliases WHERE name = ? AND item = ?', name, item.id);
@@ -582,30 +631,29 @@ function edit(store, args, { place, who, call }) {
   body, { why: args.why?.trim() || null, author: who.author, call });
   const summary = args.about !== undefined || (about === undefined && added === undefined) ? ''
     : about === undefined ? `\nIts summary still says: "${item.about}". If that is no longer right, edit about.` : `\nIts summary now says: "${next.about}"`;
-  return `Saved ${next.name} v${next.version}${summary}`;
+  return `Saved ${next.name} v${next.version}${whereOf(next, dir)}${reach(item, next)}${summary}${meanwhile(store, context, item)}`;
 }
 
-function mark(store, args, { place, who, call }) {
-  const item = locate(store, place, args.name, { removed: true });
-  if (repeated(store, item, call)) return alreadyDone(item);
+function mark(store, args, context) {
+  const { place, who, call, dir } = context;
+  const item = locateToChange(store, place, args.name, call, { removed: true, bringBack: args.state === 'open' });
   guardOwner(who, item);
   guardRules(who, item.kind, true);
   const { state, before, after } = args;
   const moving = before !== undefined || after !== undefined;
+  // Other goals may have moved since, so the same move again can be a new one.
+  if (!moving && repeated(store, item, call)) return alreadyDone(item);
   if (!state && !moving) fail('Give a state, or before/after to move a goal');
   if (before !== undefined && after !== undefined) fail('Give before or after, not both');
   if (moving && item.kind !== 'goal') fail('Only goals have an order');
   if (['removed', 'doubtful'].includes(state) && !args.why?.trim()) fail(`why is required to mark something ${state}. Agents who look for ${item.name} later will see it.`);
-  if (item.state === 'removed' && state && state !== 'removed') {
-    const other = findItem(store, place, item.name);
-    if (other.id !== item.id && other.dir === item.dir && other.owner === item.owner) fail(`${item.name} is taken by a newer item`, 'ALREADY_EXISTS');
-  }
+  if (item.state === 'removed' && state && state !== 'removed') clashes(store, item);
   const own = moving ? scope(item.dir, who) : null;
   const next = save(store, { ...item, state: state ?? item.state, position: moving ? placeGoal(store, own, { before, after }, item.id) : item.position },
     undefined, { why: args.why?.trim() || null, author: who.author, call });
   const open = item.kind === 'goal' ? goals(store, place).filter((goal) => goal.state !== 'done') : [];
-  return `${item.name} is now ${next.state}${next.state === 'removed' ? '. Its history is kept; mark it open to bring it back' : ''}${open.length
-    ? `\nGoals not done, in order: ${open.slice(0, 10).map((goal, k) => `${k + 1}. ${goal.name}`).join('  ')}${open.length > 10 ? `  and ${open.length - 10} more` : ''}` : ''}`;
+  return `${item.name}${whereOf(item, dir)} is now ${next.state}${next.state === 'removed' ? '. Its history is kept; mark it open to bring it back' : ''}${open.length
+    ? `\nGoals not done, in order: ${open.slice(0, 10).map((goal, k) => `${k + 1}. ${goal.name}`).join('  ')}${open.length > 10 ? `  and ${open.length - 10} more` : ''}` : ''}${meanwhile(store, context, item, state)}`;
 }
 
 function children(store, args, { who, session, hostKnowsChildren }) {
@@ -669,7 +717,7 @@ export function runTool(store, tool, args, caller) {
     store.looks.set(look(context.who, dir), newest);
     return reply;
   }
-  const file = tool === 'write' && args.file !== undefined ? loadFile(args, dir) : null;
+  const file = tool === 'write' && args.file !== undefined ? loadFile(store, args, dir) : null;
   const [reply, who, newest] = store.write(() => {
     const context = prepare();
     const call = fingerprint(JSON.stringify([tool, dir, context.who.author, canonical(args), file?.hash]));

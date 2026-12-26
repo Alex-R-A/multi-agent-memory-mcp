@@ -68,7 +68,7 @@ Checked on 2026-12-25 and left as it is, because the gain does not pay for the c
 
 An item is visible from its own folder, from folders inside it, and from the folders above it, and everywhere if it is global. Folders are resolved to physical paths, so a symlink leads to the same memory. A personal item is visible only to the session that saved it. When a personal item is shared, its earlier versions stay private.
 
-Writing a name that already exists in the same folder or above it means that item, so a subfolder cannot silently hide a rule. If several items have the name, the nearest one is meant, for reading and for writing: the own folder first, then the folders above it, then global items. `start` in a folder also lists the rules of folders inside it, after its own, and says for which folder they are. These rules keep results relevant. They are not a security barrier, since every process of the same user can open the file.
+Writing a name that already exists in the same folder or above it means that item, so a subfolder cannot silently hide a rule. If several items have the name, the nearest one is meant, for reading and for writing: the own folder first, then the folders above it, then global items. Folders inside the current one are equally near, so if several of them have the name, `read` shows one and says where it is, while `edit` and `mark` refuse until `directory` names the folder. They also refuse when the nearest item of that name was removed and the next one lies further away; otherwise removing an item twice would remove the one of the parent folder or a global one. An earlier name of a renamed item still leads to it, unless another item has that name now. `start` in a folder also lists the rules of folders inside it, after its own, and says for which folder they are. These rules keep results relevant. They are not a security barrier, since every process of the same user can open the file.
 
 ## Sessions And Child Agents
 
@@ -82,9 +82,13 @@ Because Claude Code does not tell children apart, `children` hands out keys. Whi
 
 ## Changes And History
 
-Replacing an item requires having read its current version, and a reason. This replaced revision numbers, which agents had to carry along. The author of a version knows it without reading it, but only if they also knew the one before: adding a line or changing the state is no proof of having seen what others changed. An exact edit needs no earlier read, because the old text must match, once, or with `all` everywhere.
+Replacing an item requires having read its current version, and a reason. This replaced revision numbers, which agents had to carry along. The author of a version knows it without reading it, but only if they also knew the one before: adding a line or changing the state is no proof of having seen what others changed. An exact edit needs no earlier read, because the old text must match, once, or with `all` everywhere. Tags keep no history, so replacing them needs the item read as well. A new summary passed along with an exact edit is refused if the item changed since the agent last looked, because the match proves nothing about the summary. Only what a reply showed counts as read: not an item that `start` had no room for, and not a text of which `match` showed a few lines.
 
-Each version stores a fingerprint of the call that made it. If the same call arrives again while that version is still current, the reply is "Already saved" and nothing changes. This replaced request identifiers. The fingerprint includes `MEMORY_KEY`, because a plain hash would let someone holding the file test guesses of a short password.
+A small change goes through even if another agent changed the item just before. The reply then says what that change was, since the news below lists only items whose last change is someone else's. The same holds for a goal that another agent already marked as being worked on: Haiku passed that on in six of six sessions.
+
+A rule marked doubtful stays among the rules in `start`, with that word, until someone settles it.
+
+Each version stores a fingerprint of the call that made it. If the same call arrives again while that version is still current, the reply is "Already saved" and nothing changes. Moving a goal is the exception, because other goals may have moved in between. This replaced request identifiers. The fingerprint includes `MEMORY_KEY`, because a plain hash would let someone holding the file test guesses of a short password.
 
 ## Keeping Summary And Text In Step
 
@@ -156,7 +160,7 @@ node trials/judge.js old new
 
 ## Secrets
 
-The text of a `secret` is encrypted with AES-256-GCM. The key is derived with scrypt from `MEMORY_KEY` and a random salt for each version. That text is not in the search index and is shown only when the item is read by name. The name, summary, tags and reasons are not encrypted and appear everywhere, so a save that repeats a possible password there is refused: any word of at least eight characters with a digit, in the usual forms such as `PASSWORD=X`, JSON or `user:X`. Addresses, paths and dates may be repeated. Turning a note into a secret encrypts its earlier versions, hides summaries that repeated part of it, and rebuilds the search index. Old copies of the changed pages can remain in the write-ahead log until SQLite reuses it, and in backups made earlier. An item that ever held a file that is not text cannot become a secret, because that version cannot be encrypted.
+The text of a `secret` is encrypted with AES-256-GCM. The key is derived with scrypt from `MEMORY_KEY` and a random salt for each version. That text is not in the search index and is shown only when the item is read by its own name, not through its topic. A secret cannot be replaced by an ordinary item, and a file saved as one leaves no fingerprint. The name, summary, tags and reasons are not encrypted and appear everywhere, so a save that repeats a possible password there is refused: any word of at least eight characters with a digit, in the usual forms such as `PASSWORD=X`, JSON or `user:X`. Addresses, paths and dates may be repeated. Turning a note into a secret encrypts its earlier versions, hides summaries that repeated part of it, and rebuilds the search index. Old copies of the changed pages can remain in the write-ahead log until SQLite reuses it, and in backups made earlier. An item that ever held a file that is not text cannot become a secret, because that version cannot be encrypted.
 
 ## Limits
 
@@ -175,6 +179,9 @@ The text of a `secret` is encrypted with AES-256-GCM. The key is derived with sc
 - Loss of power during a save was not tested. Killing the process was.
 - At most eight processes were tested writing at once.
 - Moving or renaming a project folder leaves its items at the old path.
+- Claude Code's name for a project folder does not tell `code-shop` from `code/shop`. If the first is deleted and the second exists, `import claude` brings its notes there. `--dry-run` shows the folders.
+- After an `erase`, sessions that are open can miss the notice about the next save of another agent.
+- The server must never open its own database files directly, not even to read them: closing them drops SQLite's locks, and later saves can then reach nobody. `write` refuses them as a file.
 - Backups are made only on request. A schedule is left to the operating system, for example cron.
 - The checksum of a backup is read back through the network drive, so a cache on this computer could hide a fault on the drive.
 - Automatic compaction was tested with Sonnet and an artificially small window of about 35,000 tokens, not with much longer sessions or other models.

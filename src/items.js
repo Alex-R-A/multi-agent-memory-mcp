@@ -66,16 +66,24 @@ export function nearest(rows, place) {
 
 export const tidyName = (name) => name.trim().replace(/\s+/g, '-');
 
+export const renamedFrom = (store, place, name) => nearest(store.all(`SELECT i.* FROM aliases a JOIN items i ON i.id = a.item
+  WHERE a.name = :name AND ${PLACE}`, { ...place.bind, name }), place);
+
+// The item that has the name now, then one that had it before. A removed item gives way to one that is still there.
 export function find(store, place, name) {
-  const bind = { ...place.bind, name };
-  return nearest(store.all(`SELECT i.* FROM items i WHERE i.name = :name AND ${PLACE}`, bind), place) ??
-    nearest(store.all(`SELECT i.* FROM aliases a JOIN items i ON i.id = a.item WHERE a.name = :name AND ${PLACE}`, bind), place);
+  const named = nearest(store.all(`SELECT i.* FROM items i WHERE i.name = :name AND ${PLACE}`, { ...place.bind, name }), place);
+  if (named && named.state !== 'removed') return named;
+  const renamed = renamedFrom(store, place, name);
+  return named && (!renamed || renamed.state === 'removed') ? named : renamed;
 }
 
 // For a person at a terminal, who may see that other sessions have a personal item of this name.
 export const personalOwners = (store, place, name) => store.all(`SELECT DISTINCT i.owner FROM items i
   WHERE i.name = :name AND i.owner IS NOT NULL AND ${NEARBY}`, { up: place.bind.up, from: place.bind.from, to: place.bind.to, name })
   .map((row) => row.owner);
+
+export const removedNamesakes = (store, place, name) => store.all(`SELECT i.* FROM items i WHERE i.name = :name AND i.state = 'removed' AND ${PLACE}`, { ...place.bind, name })
+  .sort((a, b) => distance(a, place) - distance(b, place) || b.id - a.id);
 
 export function locate(store, place, given, { removed = false } = {}) {
   const name = tidyName(given);
@@ -84,6 +92,26 @@ export function locate(store, place, given, { removed = false } = {}) {
   if (item) fail(`${item.name} was removed, because: ${version(store, item).why ?? 'no reason given'}. read still opens it.`, 'REMOVED');
   const near = search(store, place, name.replace(/[/_-]/g, ' ')).slice(0, 3).map((hit) => hit.name);
   return fail(`No item named "${name}".${near.length ? ` Closest: ${near.join(', ')}` : ''}`, 'NOT_FOUND');
+}
+
+// A change must hit the item that is meant. Reading may take the next best one, since the reply shows which it was.
+export function locateToChange(store, place, given, call, { removed = false, bringBack = false } = {}) {
+  const item = locate(store, place, given, { removed });
+  const namesakes = store.all(`SELECT i.* FROM items i WHERE i.name IN (:name, :current) AND ${PLACE}`, { ...place.bind, name: tidyName(given), current: item.name });
+  // The same call again belongs to the item it changed, also when that one is removed by now.
+  const changed = namesakes.find((other) => version(store, other).call === call);
+  if (changed) return changed;
+  const gone = nearest(namesakes.filter((other) => other.state === 'removed' && item.state !== 'removed' && distance(other, place) < distance(item, place)), place);
+  if (gone && bringBack) return gone;
+  if (gone) {
+    fail(`${gone.name} was removed ${gone.dir === place.dir ? 'here' : `in ${gone.dir}`}, because: ${version(store, gone).why ?? 'no reason given'}. Another item of that name is ${item.global ? 'global' : `in ${item.dir}`}. Nothing was done. If you mean that one, repeat the call with directory="${item.dir}".`, 'AMBIGUOUS');
+  }
+  if (isAbove(item, place)) return item;
+  const folders = [...new Set(namesakes.filter((other) => !isAbove(other, place) && (other.state === 'removed') === (item.state === 'removed')).map((other) => other.dir))];
+  if (folders.length > 1) {
+    fail(`${item.name} exists in ${folders.length} folders. Nothing was done. Repeat the call with directory set to the one you mean: ${folders.map((dir) => path.relative(place.dir, dir)).join(', ')}`, 'AMBIGUOUS');
+  }
+  return item;
 }
 
 export function version(store, item, number = item.version) {
@@ -154,13 +182,13 @@ export function goals(store, place) {
 }
 
 export function placeGoal(store, place, { before, after }, skip = null) {
-  const rows = () => store.all(`SELECT id, name, position FROM items WHERE dir = ? AND kind = 'goal' AND state != 'removed'
+  const rows = () => store.all(`SELECT id, name, owner, position FROM items WHERE dir = ? AND kind = 'goal' AND state != 'removed'
     ORDER BY position, id`, place.dir).filter((goal) => goal.id !== skip);
   let ordered = rows();
   const anchor = before ?? after;
   if (anchor === undefined) return (ordered.at(-1)?.position ?? 0) + 1;
   const wanted = tidyName(anchor).toLowerCase();
-  const index = ordered.findIndex((goal) => goal.name.toLowerCase() === wanted);
+  const index = ordered.findIndex((goal) => goal.name.toLowerCase() === wanted && [null, place.bind.own, place.bind.session].includes(goal.owner));
   if (index < 0) fail(`No goal named "${anchor}" in ${place.dir}`, 'NOT_FOUND');
   const between = () => {
     const at = ordered[index].position;

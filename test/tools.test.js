@@ -625,3 +625,223 @@ test('when the host names the child, it needs no key until the parent decides', 
   assert.match(call('A', 'start', { key: 'main' }, child), /^!KEY_NEEDED/);
   assert.match(call('A', 'start', { key: /key is (\w+)/.exec(reply)[1] }, child), /^!NO_MEMORY/);
 });
+
+const line = (name, about, more = {}) => ({ name, about, ...more });
+
+test('from a folder above, a change says which folder it means instead of picking one', (t) => {
+  const { call, project, inner } = memory(t);
+  const second = path.join(project, 'second');
+  mkdirSync(second);
+  call('A', 'write', line('n/status', 'Inner status'), { dir: inner });
+  call('A', 'write', line('n/status', 'Second status'), { dir: second });
+  for (const [tool, args] of [['edit', { new: 'x' }], ['mark', { state: 'removed', why: 'x' }]]) {
+    const refused = call('A', tool, { name: 'n/status', ...args });
+    assert.match(refused, /^!AMBIGUOUS: n\/status exists in 2 folders.*directory/);
+    assert.ok(refused.includes('inner') && refused.includes('second'), refused);
+  }
+  assert.match(call('A', 'edit', { name: 'n/status', new: 'added', directory: 'inner' }), /^Saved n\/status v2\n/);
+  assert.match(call('A', 'read', { name: 'n/status', directory: 'second' }), /v1\n/);
+  call('A', 'write', line('n/only', 'Only here'), { dir: inner });
+  assert.match(call('A', 'edit', { name: 'n/only', new: 'x' }), /^Saved n\/only v2 in inner/, 'one match is no guess, but the reply names the folder');
+  call('A', 'mark', { name: 'n/status', state: 'removed', why: 'x', directory: 'second' });
+  assert.match(call('A', 'mark', { name: 'n/status', state: 'done' }), /^n\/status in inner is now done/, 'a removed one does not count');
+  call('A', 'write', line('n/status', 'Status of the whole project'));
+  assert.match(call('A', 'edit', { name: 'n/status', new: 'x' }), /^Saved n\/status v2\n/, 'the one of this folder comes first');
+});
+
+test('the same move of a goal counts again after others have moved', (t) => {
+  const { call } = memory(t);
+  for (const name of ['g/1', 'g/2', 'g/3']) call('A', 'write', line(name, name, { kind: 'goal' }));
+  assert.match(call('A', 'mark', { name: 'g/3', before: 'g/1' }), /1\. g\/3 {2}2\. g\/1/);
+  assert.match(call('A', 'mark', { name: 'g/1', before: 'g/3' }), /1\. g\/1 {2}2\. g\/3/);
+  assert.match(call('A', 'mark', { name: 'g/3', before: 'g/1' }), /1\. g\/3 {2}2\. g\/1 {2}3\. g\/2/);
+});
+
+test('whoever changes an item learns what another agent did to it just before', (t) => {
+  const { call } = memory(t);
+  call('X', 'write', line('g/login', 'Fix the login', { kind: 'goal' }));
+  call('X', 'write', line('n/api', 'The API is broken'));
+  for (const session of ['A', 'B', 'C']) call(session, 'start');
+  assert.doesNotMatch(call('A', 'mark', { name: 'g/login', state: 'working' }), /Another agent/);
+  assert.match(call('B', 'mark', { name: 'g/login', state: 'working' }), /Another agent had already marked it working/);
+  call('A', 'write', line('g/docs', 'Write the docs', { kind: 'goal' }));
+  call('A', 'mark', { name: 'g/docs', state: 'working' });
+  call('B', 'edit', { name: 'g/docs', new: 'Mention the new address.' });
+  assert.doesNotMatch(call('A', 'mark', { name: 'g/docs', state: 'working' }), /already marked/, 'B only added a line');
+  call('B', 'edit', { name: 'g/docs', new: 'And the port.' });
+  assert.match(call('B', 'mark', { name: 'g/docs', state: 'working' }), /Another agent had already marked it working/, 'B changed it last, but A took it');
+  call('B', 'read', { name: 'n/api' });
+  call('B', 'edit', { name: 'n/api', about: 'The API works at its v2 address', why: 'tried it' });
+  assert.match(call('C', 'mark', { name: 'n/api', state: 'removed', why: 'nobody uses it' }), /changed it after your last call, because: tried it\. Its summary was: "The API works at its v2 address"/);
+  assert.doesNotMatch(call('C', 'mark', { name: 'n/api', state: 'open' }), /Another agent/, 'its own change is no news');
+  call('B', 'find', { query: 'api' });
+  assert.doesNotMatch(call('B', 'edit', { name: 'n/api', new: 'more' }), /Another agent changed/, 'told already by the search');
+});
+
+test('start counts as read only what it showed', (t) => {
+  const { call, store } = memory(t);
+  for (let k = 0; k < 5; k++) call('X', 'write', note(`pay/${k}`, `Payment gateway ${k} ${'y'.repeat(170)}`, `payment gateway ${k} ${'z'.repeat(400)}`, { kind: 'goal' }));
+  for (let k = 0; k < 8; k++) call('X', 'write', note(`rule/${k}`, `Rule ${k}`, 'r'.repeat(330), { kind: 'instruction' }));
+  const reply = call('A', 'start', { task: 'payment gateway' });
+  const read = store.all("SELECT i.name FROM seen s JOIN items i ON i.id = s.item WHERE s.who = 'A' AND i.kind = 'goal'").map((row) => row.name);
+  assert.ok(read.length > 0 && read.length < 5, `the test needs a reply that is full: ${read}`);
+  assert.deepEqual(read.filter((name) => !reply.includes(`${name}  [`)), []);
+});
+
+test('a few matching lines do not count as having read an item', (t) => {
+  const { call } = memory(t);
+  call('X', 'write', note('log/run', 'A long log', Array.from({ length: 50 }, (_, k) => `entry ${k}`).join('\n')));
+  call('A', 'read', { name: 'log/run', match: 'entry 7' });
+  assert.match(call('A', 'write', note('log/run', 'Short', 'short', { why: 'tidy' })), /^!ALREADY_EXISTS.*you have not opened it/);
+  call('A', 'read', { name: 'log/run' });
+  assert.match(call('A', 'write', note('log/run', 'Short', 'short', { why: 'tidy' })), /^Saved log\/run v2/);
+});
+
+test('tags keep no history, so they are replaced only by who has read the item', (t) => {
+  const { call } = memory(t);
+  call('X', 'write', line('n/1', 'One'));
+  call('A', 'read', { name: 'n/1' });
+  call('X', 'edit', { name: 'n/1', tags: ['billing'], why: 'x' });
+  assert.match(call('A', 'edit', { name: 'n/1', tags: ['mine'], why: 'x' }), /^!READ_FIRST/);
+  assert.match(call('A', 'read', { name: 'n/1' }), /tags: billing/);
+  assert.match(call('A', 'edit', { name: 'n/1', tags: ['billing', 'mine'], why: 'x' }), /^Saved/);
+});
+
+test('new text for a finished goal says that it still counts as finished', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', line('g/ship', 'Ship version 1', { kind: 'goal' }));
+  call('A', 'mark', { name: 'g/ship', state: 'done' });
+  assert.match(call('A', 'write', line('g/ship', 'Ship version 2', { why: 'next' })), /still marked done; if there is work left, mark it open/);
+});
+
+test('an old name leads to the renamed item, not to a removed one that had it earlier', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', line('n/x', 'Wrong'));
+  call('A', 'mark', { name: 'n/x', state: 'removed', why: 'wrong' });
+  assert.match(call('A', 'read', { name: 'n/x' }), /removed/);
+  call('A', 'write', line('n/x', 'Right'));
+  call('A', 'edit', { name: 'n/x', rename: 'other/y', why: 'clearer' });
+  assert.match(call('A', 'read', { name: 'n/x' }), /^other\/y /);
+  assert.match(call('B', 'write', line('n/x', 'Right as well')), /other\/y had this name before/);
+  assert.match(call('B', 'read', { name: 'n/x' }), /^n\/x .*v1/);
+});
+
+test('an item brought back by its old name does not clash with a newer one', (t) => {
+  const { call, inner } = memory(t);
+  call('A', 'write', line('n/a', 'One'));
+  call('A', 'edit', { name: 'n/a', rename: 'n/b', why: 'x' });
+  call('A', 'mark', { name: 'n/b', state: 'removed', why: 'x' });
+  call('A', 'write', line('n/b', 'Two'), { dir: inner });
+  call('A', 'write', line('n/b', 'Three'));
+  assert.match(call('A', 'mark', { name: 'n/a', state: 'open' }, { dir: inner }), /^!ALREADY_EXISTS/);
+});
+
+test('a goal cannot be placed by a personal goal of another session', (t) => {
+  const { call } = memory(t);
+  call('B', 'write', line('g/own', 'Private', { kind: 'goal', personal: true }));
+  assert.match(call('A', 'write', line('g/new', 'New', { kind: 'goal', before: 'g/own' })), /^!NOT_FOUND: No goal named/);
+  assert.match(call('B', 'write', line('g/new', 'New', { kind: 'goal', before: 'g/own' })), /^Saved/);
+});
+
+test('a rule in doubt stays among the rules until it is settled', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', line('rule/friday', 'Never push on Friday', { kind: 'directive' }));
+  for (const [state, shown] of [['doubtful', /RULES[\s\S]*rule\/friday \[directive, doubtful/], ['working', /RULES[\s\S]*rule\/friday \[directive,/], ['open', /RULES[\s\S]*rule\/friday \[directive,/]]) {
+    call('A', 'mark', { name: 'rule/friday', state, why: 'x' });
+    assert.match(call('B', 'start'), shown);
+  }
+  call('A', 'mark', { name: 'rule/friday', state: 'done' });
+  assert.match(call('B', 'start'), /no rules/);
+});
+
+test('a change to a personal item says that others will not see it', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', line('n/z', 'Mine', { personal: true }));
+  call('A', 'write', line('n/z', 'For all'));
+  assert.match(call('A', 'edit', { name: 'n/z', new: 'x' }), /^Saved n\/z v2 \(your personal item\)/);
+});
+
+test('after the nearest item was removed, its name does not reach one further away', (t) => {
+  const { call, project, inner } = memory(t);
+  call('X', 'write', line('db/host', 'Inner host'), { dir: inner });
+  call('X', 'write', line('db/host', 'Host of the project'));
+  const remove = { name: 'db/host', state: 'removed', why: 'gone' };
+  assert.match(call('B', 'mark', remove, { dir: inner }), /is now removed/);
+  assert.match(call('B', 'mark', remove, { dir: inner }), /^Already saved: db\/host v2/);
+  for (const [tool, args] of [['mark', remove], ['mark', { name: 'db/host', state: 'done' }], ['edit', { name: 'db/host', new: 'x' }]]) {
+    const refused = call('C', tool, args, { dir: inner });
+    assert.match(refused, /^!AMBIGUOUS: db\/host was removed here, because: gone/);
+    assert.ok(refused.includes(`directory="${project}"`), refused);
+  }
+  assert.match(call('C', 'edit', { name: 'db/host', new: 'x', directory: project }, { dir: inner }), /^Saved db\/host v2/);
+  assert.match(call('C', 'mark', { name: 'db/host', state: 'open' }, { dir: inner }), /^db\/host is now open/);
+  assert.match(call('C', 'read', { name: 'db/host' }, { dir: inner }), /Inner host/);
+});
+
+test('a new summary beside an exact edit does not wipe out a summary that changed meanwhile', (t) => {
+  const { call } = memory(t);
+  call('X', 'write', note('d/state', 'Deploy 2.0', 'It uses node 20'));
+  call('A', 'read', { name: 'd/state' });
+  call('C', 'start');
+  call('B', 'read', { name: 'd/state' });
+  call('B', 'edit', { name: 'd/state', about: 'DO NOT DEPLOY 2.0', why: 'it loses data' });
+  const change = { name: 'd/state', old: 'node 20', new: 'node 22', about: 'Deploy 2.0 is ready', why: 'x' };
+  assert.match(call('A', 'edit', change), /^!READ_FIRST/, 'A read it before the change');
+  assert.match(call('C', 'edit', change), /^!READ_FIRST/, 'C never read it, and it changed after its last call');
+  call('D', 'start');
+  assert.match(call('D', 'edit', change), /^Saved/, 'D could see the present summary, so no extra call is asked');
+});
+
+test('a secret opens only by its own name, not through its topic in a list', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('infra/db', 'The login', 'admin hunter2xyz9', { kind: 'secret' }));
+  for (const name of ['infra/', ['infra/']]) assert.doesNotMatch(call('B', 'read', { name }), /hunter2/);
+  assert.match(call('B', 'read', { name: ['infra/db', 'infra/'] }), /hunter2/);
+});
+
+test('an edit that finds its words only in the summary says when it cannot do what was asked', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('a/t', 'Timeout 5 on port 5432, costs X', 'It gives up after a while'));
+  assert.match(call('A', 'edit', { name: 'a/t', old: 'Timeout 5', new: 'Timeout 8', about: 'Timeout 8', why: 'x' }), /^!NO_MATCH/, 'the text was to change and did not');
+  assert.match(call('A', 'edit', { name: 'a/t', old: '54', new: '80', why: 'x' }), /^!NO_MATCH: The text of a\/t does not contain old/);
+  assert.match(call('A', 'edit', { name: 'a/t', old: '5', new: '8', why: 'x' }), /now says: "Timeout 8 on port 5432, costs X"/);
+  assert.match(call('A', 'edit', { name: 'a/t', old: 'X', new: '$$5 $&', why: 'x' }), /now says: "Timeout 8 on port 5432, costs \$\$5 \$&"/);
+});
+
+test('who can see an item never changes in silence', (t) => {
+  const { call, other } = memory(t);
+  call('A', 'write', note('w/pay', 'Salary', 'old text', { personal: true }));
+  assert.match(call('A', 'edit', { name: 'w/pay', old: 'old', new: 'new', all: false, personal: false, global: false, why: 'x' }), /^!INVALID_ARGUMENT: personal=false shows/);
+  assert.doesNotMatch(call('B', 'find', { query: 'w/' }), /w\/pay/);
+  assert.match(call('A', 'edit', { name: 'w/pay', personal: false, why: 'x' }), /Every agent in this project can see it now/);
+  call('A', 'write', line('r/all', 'For all projects', { global: true }));
+  assert.match(call('A', 'edit', { name: 'r/all', new: 'x', global: false }), /no longer global/);
+  assert.match(call('B', 'find', { query: 'r/' }, { dir: other }), /Nothing/);
+  assert.match(call('A', 'edit', { name: 'r/all', new: 'y', global: true }), /Every project sees it now/);
+});
+
+test('a secret stays one when it is replaced, and keeps no fingerprint of its file', (t) => {
+  const { call, project, store } = memory(t);
+  call('A', 'write', note('s/pin', 'The pin', '1234', { kind: 'secret' }));
+  writeFileSync(path.join(project, 'pin.txt'), '5678');
+  assert.match(call('A', 'write', { name: 's/pin', about: 'The pin', file: 'pin.txt', why: 'new' }), /^Saved s\/pin v2/);
+  assert.deepEqual({ ...store.get("SELECT kind, source FROM items WHERE name = 's/pin'") }, { kind: 'secret', source: null });
+  assert.match(call('A', 'write', note('s/pin', 'The pin', 'pin 9999', { kind: 'note', why: 'x' })), /^!NOT_ALLOWED: s\/pin is a secret/);
+  assert.match(call('B', 'find', { query: '9999' }), /Nothing found/);
+});
+
+test('a search for a short word does not claim to have found longer forms', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', line('m/a', 'For ios'));
+  call('A', 'write', line('m/b', 'For ios15'));
+  assert.match(call('A', 'find', { query: 'ios' }), /containing "ios" as a word of its own/);
+  assert.match(call('A', 'find', { query: 'ios', kind: '' }), /m\/a/);
+});
+
+test('the files of the memory itself are never opened by the server', (t) => {
+  const { call, database } = memory(t);
+  call('A', 'write', line('n/1', 'One'));
+  for (const file of [database, `${database}-wal`, `${database}-shm`]) {
+    assert.match(call('A', 'write', { name: 'f/copy', about: 'A copy', file }), /^!NOT_ALLOWED: That file is this memory itself/);
+  }
+});

@@ -117,11 +117,11 @@ The window was made small for this, so each compaction happened at about 35,000 
 
 Every item has a name such as `booking/double-booking-cause` and a one-line summary. Its kind is one of note, decision, goal, directive, instruction, file or secret. Mentioning another item's name in the text links the two in both directions.
 
-An item belongs to a folder. It is seen from that folder, from every folder inside it, and from the folders above it. A global item is seen everywhere. A personal item is seen only by the session that saved it. These rules keep results relevant; they are not a security barrier between agents on the same computer.
+An item belongs to a folder. It is seen from that folder, from every folder inside it, and from the folders above it. A global item is seen everywhere. A personal item is seen only by the session that saved it. These rules keep results relevant; they are not a security barrier between agents on the same computer. From a folder above, a name can exist in several folders at once. Then `edit` and `mark` change nothing and ask for the `directory`. They do the same when the nearest item of that name was removed and only one further away is left.
 
-Changing something that exists needs a reason, which is kept in its history. An agent cannot replace an item that another agent changed unless it has read the current version, even if it made a small change of its own in between. Nothing is lost by `removed`: the history stays and `mark` can bring the item back.
+Changing something that exists needs a reason, which is kept in its history. An agent cannot replace an item that another agent changed unless it has read the current version, even if it made a small change of its own in between. Looking up a few lines with `match` does not count as reading it. Nothing is lost by `removed`: the history stays and `mark` can bring the item back.
 
-A reply ends with what other agents saved or removed since the session's last call for the same folder, at most three items and a count of the rest. For a removed item it gives the reason. An agent that makes no call is not told.
+A reply ends with what other agents saved or removed since the session's last call for the same folder, at most three items and a count of the rest. For a removed item it gives the reason. An agent that makes no call is not told. Whoever changes an item that another agent changed just before, or marks a goal as being worked on that another agent already took, is told so in the reply.
 
 ### Child Agents
 
@@ -145,9 +145,9 @@ Tools take a JSON object, or read it from standard input with `--args -`. A fail
 | `import claude` | Bring over Claude Code's built-in notes for every project. |
 | `import serena` | Bring over the Serena notes of one project. |
 | `hook` | Print what `start` returns, for the hook above. |
-| `erase NAME` | Destroy an item and its history. Asks a person at a terminal to type the name. Finds personal items too; when several sessions have one of that name, `--session` chooses. Earlier backups still contain it. |
+| `erase NAME` | Destroy an item and its history. Asks a person at a terminal to type the name. Finds personal items too; when several sessions have one of that name, `--session` chooses. A removed item keeps its name, so a clean one with the same name can stand in front of it: `--removed` chooses the removed one. Earlier backups still contain it. If another session was using the database, it says that the text can still be on disk and how to clear it. |
 
-Both imports accept `--dry-run` and `--directory`, and can be repeated: they add new notes, update changed ones, and leave alone any item an agent has changed since. A note that seems to hold a password or key is not imported but listed, because every agent could then read it. The check knows the usual forms, such as `password: ...` and `DB_PASSWORD=...`, not every possible one. Notes of the home folder are skipped unless `--directory` names it, since every project below would see them.
+Both imports accept `--dry-run` and `--directory`, and can be repeated: they add new notes, update changed ones, and leave alone any item an agent has changed or renamed since. If two notes would get the same name, such as `a b` and `a-b`, the second is skipped and listed. If a note has a new text but its item was changed here, the item stays as it is and the note is listed, so that nothing is missed without a word. A note that seems to hold a password or key is not imported but listed, because every agent could then read it. The check knows the usual forms, such as `password: ...` and `DB_PASSWORD=...`, not every possible one. Notes of the home folder are skipped unless `--directory` names it, since every project below would see them.
 
 Backups are not automatic. History protects against a bad change, not against losing the file.
 

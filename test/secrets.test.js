@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { environment, memory, repository } from './helpers.js';
 
@@ -159,5 +160,21 @@ print(out.decode())`, process.execPath, ...args], { encoding: 'utf8', env: envir
   assert.match(terminal('ops/mine'), /Not included: a personal item of the same name.*--session: A[\s\S]*shared namesake[\s\S]*Erased/);
   assert.match(terminal('ops/mine'), /personal item of session A[\s\S]*Erased ops\/mine/);
   assert.match(call('A', 'find', { query: 'zebra' }), /ops\/keep/);
+  // A removed item keeps its name, so the clean one that replaced it must not be the only one that is mentioned.
+  call('A', 'write', { name: 'ops/twice', about: 'first', content: 'with a password' });
+  call('A', 'mark', { name: 'ops/twice', state: 'removed', why: 'password' });
+  call('A', 'write', { name: 'ops/twice', about: 'second', content: 'clean' });
+  assert.match(terminal('no', command('ops/twice')), /1 earlier item of the same name, marked removed.*--removed[\s\S]*second/);
+  assert.match(terminal('ops/twice', command('ops/twice', '--removed')), /ops\/twice, marked removed[\s\S]*first[\s\S]*Erased/);
+  assert.match(call('A', 'read', { name: 'ops/twice' }), /second[\s\S]*clean/);
+  // A session in the middle of reading keeps the old pages alive, so nobody may be told that the text is gone.
+  call('A', 'write', { name: 'ops/late', about: 'late', content: 'x' });
+  const reader = new DatabaseSync(database);
+  reader.exec('BEGIN');
+  reader.prepare('SELECT count(*) FROM items').get();
+  assert.match(terminal('ops/late'), /DATABASE_BUSY: ops\/late is erased, but .* can still be on disk/);
+  reader.close();
+  assert.match(call('A', 'read', { name: 'ops/late' }), /^!NOT_FOUND/);
+  // Last, because reading the files in this process drops the locks of its own connection.
   assert.equal(onDisk(space).includes(PASSWORD), false);
 });
