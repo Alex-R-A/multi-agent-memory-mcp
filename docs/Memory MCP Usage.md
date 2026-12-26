@@ -32,7 +32,7 @@ security find-generic-password -s memoria-maxima-mcp -w | pbcopy
 - Losing the key loses the secrets. Nothing can recover them.
 - Claude Code passes the variable to the server by itself. Codex does not, so add this to the server's section in `~/.codex/config.toml`: `env_vars = ["MEMORY_KEY"]`.
 - The key protects the database file and its copies. It does not hide passwords from agents: an agent that opens a secret gets it in plain text, so it also ends up in that session's transcript and goes to the model provider.
-- The name, summary, tags and reasons of a secret stay readable. The server refuses a save that repeats a password-like part of the secret there, but it recognises only words of at least eight characters with a digit.
+- The name, summary, tags and reasons of a secret stay readable. The server refuses a save that repeats a password-like part of the secret there, but it recognises only words of at least eight characters with a digit, and not in every possible form.
 
 ### Loading Memory Again After Compaction
 
@@ -85,11 +85,11 @@ Every item has a name such as `booking/double-booking-cause` and a one-line summ
 
 An item belongs to a folder. It is seen from that folder, from every folder inside it, and from the folders above it. A global item is seen everywhere. A personal item is seen only by the session that saved it. These rules keep results relevant; they are not a security barrier between agents on the same computer.
 
-Changing something that exists needs a reason, which is kept in its history. An agent cannot replace an item that another agent changed unless it has read the current version. Nothing is lost by `removed`: the history stays and `mark` can bring the item back.
+Changing something that exists needs a reason, which is kept in its history. An agent cannot replace an item that another agent changed unless it has read the current version, even if it made a small change of its own in between. Nothing is lost by `removed`: the history stays and `mark` can bring the item back.
 
 ### Child Agents
 
-The parent calls `children` and puts the returned text into the child's instructions. With `none`, the child is told to work without memory and its key opens nothing. In Claude Code the server cannot tell a child from its parent, so after the first `children` call every call in that session needs a key; the parent uses `main`. Codex identifies its child agents, so there the parent needs no key, and a child without one sees shared items only.
+The parent calls `children` and puts the returned text into the child's instructions. With `none`, the child is told to work without memory and its key opens nothing. In Claude Code the server cannot tell a child from its parent, so after the first `children` call every call in that session needs a key; the parent uses `main`. Codex identifies its child agents, so there the parent needs no key. A child without one sees shared items only, and is refused once the parent has handed out a key.
 
 ## Command Line
 
@@ -109,7 +109,7 @@ Tools take a JSON object, or read it from standard input with `--args -`. A fail
 | `import claude` | Bring over Claude Code's built-in notes for every project. |
 | `import serena` | Bring over the Serena notes of one project. |
 | `hook` | Print what `start` returns, for the hook above. |
-| `erase NAME` | Destroy an item and its history. Asks a person at a terminal to type the name. Earlier backups still contain it. |
+| `erase NAME` | Destroy an item and its history. Asks a person at a terminal to type the name. Finds personal items too; when several sessions have one of that name, `--session` chooses. Earlier backups still contain it. |
 
 Both imports accept `--dry-run` and `--directory`, and can be repeated: they add new notes, update changed ones, and leave alone any item an agent has changed since. A note that seems to hold a password or key is not imported but listed, because every agent could then read it. The check knows the usual forms, not every possible one. Notes of the home folder are skipped unless `--directory` names it, since every project below would see them.
 

@@ -39,6 +39,9 @@ test('built-in notes arrive with their summary, age and links, and a second run 
   assert.match(cli(space, ['import', 'claude']).stdout, /0 added, 1 updated, 1 unchanged, 1 kept because they changed here/);
   assert.match(call('A', 'read', { name: 'feedback/no-lib' }), /Changed by an agent/);
   assert.match(call('A', 'read', { name: 'note/plain' }), /v2[\s\S]*Now longer/);
+  writeFileSync(path.join(folder, 'clock.md'), '---\nname: clock\ndescription: The clock uses local time\ntype: project\n---\nUTC everywhere.');
+  assert.match(cli(space, ['import', 'claude']).stdout, /1 updated/, 'only the summary changed');
+  assert.match(call('A', 'find', { query: 'clock' }), /The clock uses local time/);
 });
 
 test('notes written straight into MEMORY.md are not lost, and a plain index is not a note', (t) => {
@@ -52,6 +55,13 @@ test('notes written straight into MEMORY.md are not lost, and a plain index is n
   assert.doesNotMatch(note, /index line/);
   writeFileSync(path.join(folder, 'MEMORY.md'), '# Memory\n- [Clock](clock.md) - index line\n* [Other](other.md): another\n');
   assert.match(cli(space, ['import', 'claude']).stdout, /^0 notes in 0 projects/);
+});
+
+test('notes of the home folder are skipped unless it is named, because every project would see them', (t) => {
+  const space = memory(t);
+  claudeHome({ root: space.root, project: space.root });
+  assert.match(cli(space, ['import', 'claude']).stdout, /SKIPPED .*3 notes\. Every project below would see them[\s\S]*0 notes in 0 projects/);
+  assert.match(cli(space, ['import', 'claude', '--directory', space.root]).stdout, /3 added/);
 });
 
 test('a note holding a password is left out and named, and ordinary talk about passwords is not', (t) => {

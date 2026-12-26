@@ -42,12 +42,27 @@ export function fingerprint(call) {
   return createHmac('sha256', stretched.key).update(call).digest('hex');
 }
 
-// Name, summary, tags and reason stay readable and searchable, so a password must not be repeated there.
-// Only password-like words count: at least 8 characters, with a digit, and not an address.
+// Name, summary, tags and reason stay readable and searchable, so a password must not be repeated there. Any word of at
+// least 8 characters with a digit may be one, wherever it stands: password=X, {"token":"X"}, user:X, X. Addresses, paths
+// and dates may be repeated, unless the word before them says that they are the password.
+const LABEL = /(?:pass\w*|pwd|token|secret|key)$/i;
+const PATH = /^(?:[a-z][\w+.-]*:\/\/|~?\.{0,2}\/)/i;
+const ADDRESS = /^(?:[\w.+-]+@[\w.-]+(?::.*)?|(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:\/.*)?|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/.*)?|[\w-]+:\d{1,5}|\d{4}-\d\d-\d\d(?:T.*)?)$/;
+
+function possiblePasswords(content) {
+  const whole = content.split(/\s+/).filter((word) => !/[:/@]/.test(word) && !ADDRESS.test(word));
+  const parts = content.split(/[\s"'`*=,;(){}<>[\]|]+/).map((part) => part.replace(/[.:!?]+$/, '')).filter(Boolean);
+  const inside = parts.flatMap((part, k) => {
+    const label = parts[k - 1]?.toLowerCase() === 'is' ? parts[k - 2] : parts[k - 1];
+    if (PATH.test(part)) return /:\/\/[^:/@]*:([^@]+)@/.exec(part)?.slice(1) ?? [];
+    return ADDRESS.test(part) && parts.length > 1 && !LABEL.test(label ?? '') ? [] : [part, ...part.split(':')];
+  });
+  return [...whole, ...inside].filter((word) => word.length >= 8 && /\d/.test(word));
+}
+
 export function exposes(content, visible) {
   const shown = visible.toLowerCase();
-  return content.split(/\s+/).some((word) => word.length >= 8 && /\d/.test(word) &&
-    !/[:/@]/.test(word) && shown.includes(word.toLowerCase()));
+  return possiblePasswords(content).some((word) => shown.includes(word.toLowerCase()));
 }
 
 export function refuseExposed(content, visible) {

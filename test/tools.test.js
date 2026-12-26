@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { memory } from './helpers.js';
@@ -33,6 +33,38 @@ test('an unread item cannot be replaced, and a changed one says who and why', (t
   assert.match(call('A', 'write', note('room/cause', 'z', 'z', { why: 'z' })), /changed since you read it: now v2.*because: precise/);
   assert.match(call('A', 'edit', { name: 'room/cause', old: 'uses utc', new: 'q', why: 'q' }), /^!NO_MATCH.*changed since you read it/);
   assert.match(call('C', 'read', { name: 'room/cause' }), /quota uses the UTC day/);
+});
+
+test('a small change of your own does not count as having read what others changed', (t) => {
+  const { call } = memory(t);
+  for (const [name, touch] of [['a/marked', { state: 'working' }], ['a/appended', { new: 'one more line' }]]) {
+    call('A', 'write', note(name, 'Steps', 'build\npush'));
+    call('B', 'edit', { name, old: 'push', new: 'push\nnever on Friday', why: 'payroll' });
+    assert.match(call('A', touch.state ? 'mark' : 'edit', { name, ...touch }), /^(Saved )?a\//);
+    const refused = call('A', 'write', note(name, 'Steps', 'build\npush fast', { why: 'faster' }));
+    assert.match(refused, /^!ALREADY_EXISTS.*changed since you read it: now v3/);
+    assert.doesNotMatch(refused, /by another agent/, 'the last change was its own');
+    assert.match(call('A', 'read', { name }), /never on Friday/);
+    assert.match(call('A', 'write', note(name, 'Steps', 'build\npush fast', { why: 'faster' })), /v4/);
+  }
+});
+
+test('the only author of an item never has to read it again', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('a/b', 'x', 'one'));
+  call('A', 'edit', { name: 'a/b', new: 'two' });
+  call('A', 'mark', { name: 'a/b', state: 'working' });
+  call('A', 'edit', { name: 'a/b', about: 'y', why: 'clearer' });
+  assert.match(call('A', 'write', note('a/b', 'z', 'three', { why: 'rewritten' })), /v5/);
+});
+
+test('having read an item is forgotten after 60 days', (t) => {
+  const { call, store } = memory(t);
+  call('A', 'write', note('a/b', 'x', 'one'));
+  call('B', 'read', { name: 'a/b' });
+  store.run('UPDATE seen SET day = day - 61');
+  call('A', 'write', note('a/other', 'x', 'any save clears old entries'));
+  assert.match(call('B', 'write', note('a/b', 'y', 'two', { why: 'w' })), /have not opened it/);
 });
 
 test('edits refuse ambiguity and keep every version with its reason', (t) => {
@@ -96,6 +128,24 @@ test('writing a name that a folder above already uses updates that item instead 
   assert.match(call('B', 'read', { name: 'rule/lib' }), /v2[\s\S]*one/);
 });
 
+test('a name used both here and globally means the nearest item, for reading and for replacing', (t) => {
+  const { call, inner, root } = memory(t);
+  const far = path.join(root, 'other', 'a-much-longer', 'path-than-the-project');
+  mkdirSync(far, { recursive: true });
+  call('A', 'write', note('x/rule', 'Here', 'project text'));
+  call('A', 'write', note('x/rule', 'Everywhere', 'global text', { global: true, directory: far }));
+  assert.match(call('A', 'write', note('x/rule', 'Here', 'new project text', { why: 'update', directory: inner })), /^Saved x\/rule v2 in .*project$/);
+  assert.match(call('A', 'read', { name: 'x/rule' }), /new project text/);
+  assert.match(call('A', 'read', { name: 'x/rule', directory: far }), /global text/);
+});
+
+test('writing in a folder leaves a namesake in a folder inside it alone', (t) => {
+  const { call, inner } = memory(t);
+  call('A', 'write', note('x/y', 'Inner', 'inner text', { directory: inner }));
+  assert.match(call('A', 'write', note('x/y', 'Outer', 'outer text')), /^Saved x\/y v1/);
+  assert.match(call('A', 'read', { name: 'x/y', directory: inner }), /inner text/);
+});
+
 test('personal items stay personal, also after the item is shared', (t) => {
   const { call } = memory(t);
   call('A', 'write', note('my/draft', 'half-tested idea', 'private wording', { personal: true }));
@@ -132,6 +182,22 @@ test('removed items leave the lists, explain themselves and can come back', (t) 
   assert.match(call('A', 'write', note('room/old', 'Newer', 'newer', { why: 'checked' })), /open again/);
 });
 
+test('a removed personal item is not mentioned to other sessions', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('my/zebra', 'Zebra plan', 'x', { personal: true }));
+  call('A', 'mark', { name: 'my/zebra', state: 'removed', why: 'dropped' });
+  assert.match(call('A', 'find', { query: 'zebra' }), /Removed earlier: my\/zebra/);
+  assert.doesNotMatch(call('B', 'find', { query: 'zebra' }), /my\/zebra/);
+});
+
+test('replacing a doubtful item opens it again', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('a/b', 'x', 'one'));
+  call('A', 'mark', { name: 'a/b', state: 'doubtful', why: 'maybe wrong' });
+  assert.match(call('A', 'write', note('a/b', 'y', 'two', { why: 'checked' })), /it is open again/);
+  assert.doesNotMatch(call('A', 'read', { name: 'a/b' }), /doubtful\]/);
+});
+
 test('a one-word search says it is complete and returns every match across pages', (t) => {
   const { call } = memory(t);
   for (let k = 0; k < 54; k++) call('A', 'write', note(`t/n${k}`, `item ${k}`, k % 2 ? 'a tombstone here' : 'tombstones there'));
@@ -151,6 +217,14 @@ test('a one-word search says it is complete and returns every match across pages
   assert.match(call('A', 'find', { query: 't/', limit: 100 }), /^55 items\n/);
 });
 
+test('a search with only common words says so instead of finding nothing', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('ops/plan', 'Nightly copy', 'Back up nightly.'));
+  assert.match(call('A', 'find', { query: 'back up' }), /^!INVALID_ARGUMENT: .*too common to search/);
+  assert.match(call('A', 'start', { task: 'continue the work' }), /only common words/);
+  assert.match(call('A', 'start', { task: 'nightly' }), /MATCHES for your task, best 1 of 1/);
+});
+
 test('start stays under 8,000 characters in an extreme store and says what it left out', (t) => {
   const { call } = memory(t);
   const long = 'about booking on mobile in the lobby '.repeat(5).trim();
@@ -168,6 +242,22 @@ test('start stays under 8,000 characters in an extreme store and says what it le
   assert.ok(Number(listed) >= 3, 'long rules, goals and personal items must not push out the matches');
   assert.equal(matches.split('\n').filter((entry) => entry.startsWith('    about')).length, Number(listed));
   assert.match(reply, /TOPICS \(181, newest first\)[\s\S]*more: find with query="\/"/);
+});
+
+test('a file saved as a rule does not break start, and a crash is not blamed on the database', (t) => {
+  const { call, project, store } = memory(t);
+  writeFileSync(path.join(project, 'logo.bin'), Buffer.from([0, 1, 2]));
+  call('A', 'write', { name: 'rules/logo', about: 'Use this logo', file: 'logo.bin', kind: 'directive' });
+  assert.match(call('B', 'start', { task: 'x' }), /rules\/logo.*Use this logo \(summary; open it/);
+  assert.throws(() => store.read(() => { throw new TypeError('locked out by a bug'); }), TypeError);
+});
+
+test('start says which folder a rule from further inside belongs to, after the rules for this one', (t) => {
+  const { call, inner } = memory(t);
+  call('A', 'write', note('rules/inner', 'Never build', 'Never build', { kind: 'directive', directory: inner }));
+  call('A', 'write', note('rules/here', 'Always test', 'Always test', { kind: 'instruction' }));
+  assert.match(call('B', 'start'), /- rules\/here \[instruction, saved.*\n- rules\/inner \[directive, only for work in inner, saved/);
+  assert.match(call('B', 'start', { directory: inner }), /- rules\/inner \[directive, saved/);
 });
 
 test('long items continue without losing a character, even inside one line', (t) => {
@@ -203,7 +293,7 @@ test('files are copied exactly, refuse to hold passwords, and never overwrite', 
   writeFileSync(path.join(project, 'image.bin'), binary);
   writeFileSync(path.join(project, 'spec.md'), text);
   writeFileSync(path.join(project, '.env'), 'TOKEN=abc');
-  assert.match(call('A', 'write', { name: 'f/image', about: 'image', file: 'image.bin' }), /6c copied from the file, checked: identical/);
+  assert.match(call('A', 'write', { name: 'f/image', about: 'image', file: 'image.bin' }), /6c copied from the file/);
   call('A', 'write', { name: 'f/spec', about: 'spec', file: 'spec.md' });
   assert.match(call('A', 'read', { name: 'f/spec' }), /the original is unchanged[\s\S]*l\u00efne two/);
   writeFileSync(path.join(project, 'spec.md'), 'other');
@@ -339,6 +429,17 @@ test('children get exactly the access they were given', (t) => {
   assert.match(call('A', 'write', note('room/cause', 'z', 'z', { why: 'z', key: key('shared', 'main') })), /have not opened it/, 'a child has its own reading record');
   assert.match(call('A', 'start', { key: 'main' }), /YOUR PERSONAL ITEMS/);
   assert.match(call('B', 'start'), /^2 items/, 'other sessions are not affected');
+});
+
+test('a child cannot change a rule or a personal item of its parent', (t) => {
+  const { call } = memory(t);
+  call('A', 'write', note('rules/one', 'Always test', 'Always test', { kind: 'directive' }));
+  call('A', 'write', note('my/state', 'Where I am', 'step 3', { personal: true }));
+  const key = /key is (\w+)/.exec(call('A', 'children', { level: 'full' }))[1];
+  call('A', 'read', { name: 'rules/one', key });
+  assert.match(call('A', 'write', note('rules/one', 'Never test', 'Never test', { why: 'w', key })), /^!NOT_ALLOWED: A child agent cannot change rules/);
+  assert.match(call('A', 'read', { name: 'my/state', key }), /step 3/);
+  assert.match(call('A', 'mark', { name: 'my/state', state: 'removed', why: 'w', key }), /^!NOT_YOURS/);
 });
 
 test('when the host names the child, it needs no key until the parent decides', (t) => {

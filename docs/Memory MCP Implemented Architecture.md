@@ -67,7 +67,7 @@ Checked on 2026-12-25 and left as it is, because the gain does not pay for the c
 
 An item is visible from its own folder, from folders inside it, and from the folders above it, and everywhere if it is global. Folders are resolved to physical paths, so a symlink leads to the same memory. A personal item is visible only to the session that saved it. When a personal item is shared, its earlier versions stay private.
 
-Writing a name that already exists in the same folder or above it means that item, so a subfolder cannot silently hide a rule. These rules keep results relevant. They are not a security barrier, since every process of the same user can open the file.
+Writing a name that already exists in the same folder or above it means that item, so a subfolder cannot silently hide a rule. If several items have the name, the nearest one is meant, for reading and for writing: the own folder first, then the folders above it, then global items. `start` in a folder also lists the rules of folders inside it, after its own, and says for which folder they are. These rules keep results relevant. They are not a security barrier, since every process of the same user can open the file.
 
 ## Sessions And Child Agents
 
@@ -81,7 +81,7 @@ Because Claude Code does not tell children apart, `children` hands out keys. Aft
 
 ## Changes And History
 
-Replacing an item requires having read its current version, and a reason. This replaced revision numbers, which agents had to carry along. An exact edit needs no earlier read, because the old text must match, once, or with `all` everywhere.
+Replacing an item requires having read its current version, and a reason. This replaced revision numbers, which agents had to carry along. The author of a version knows it without reading it, but only if they also knew the one before: adding a line or changing the state is no proof of having seen what others changed. An exact edit needs no earlier read, because the old text must match, once, or with `all` everywhere.
 
 Each version stores a fingerprint of the call that made it. If the same call arrives again while that version is still current, the reply is "Already saved" and nothing changes. This replaced request identifiers. The fingerprint includes `MEMORY_KEY`, because a plain hash would let someone holding the file test guesses of a short password.
 
@@ -104,7 +104,7 @@ These trials were small and used two Claude models on invented projects and copi
 
 ## Secrets
 
-The text of a `secret` is encrypted with AES-256-GCM. The key is derived with scrypt from `MEMORY_KEY` and a random salt for each version. A secret is not in the search index, in `start`, or in the listing of a topic; it opens only by name. Turning a note into a secret encrypts its earlier versions, hides summaries that repeated part of it, and rebuilds the search index. Old copies of the changed pages can remain in the write-ahead log until SQLite reuses it, and in backups made earlier.
+The text of a `secret` is encrypted with AES-256-GCM. The key is derived with scrypt from `MEMORY_KEY` and a random salt for each version. That text is not in the search index and is shown only when the item is read by name. The name, summary, tags and reasons are not encrypted and appear everywhere, so a save that repeats a possible password there is refused: any word of at least eight characters with a digit, in the usual forms such as `PASSWORD=X`, JSON or `user:X`. Addresses, paths and dates may be repeated. Turning a note into a secret encrypts its earlier versions, hides summaries that repeated part of it, and rebuilds the search index. Old copies of the changed pages can remain in the write-ahead log until SQLite reuses it, and in backups made earlier. An item that ever held a file that is not text cannot become a secret, because that version cannot be encrypted.
 
 ## Limits
 

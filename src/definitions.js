@@ -1,4 +1,4 @@
-import { KINDS, STATES } from './database.js';
+import { KINDS, LEVELS, STATES } from './database.js';
 
 const string = { type: 'string' };
 const boolean = { type: 'boolean' };
@@ -71,7 +71,7 @@ export const TOOLS = {
   }, ['name']),
   children: tool('Before starting child agents, decide what each may see. Returns text to put in the child\'s instructions.', {
     level: {
-      enum: ['none', 'shared', 'full'],
+      enum: LEVELS,
       description: 'none: no memory, for an independent opinion. shared: shared items. full: also your personal items.',
     },
   }, ['level']),

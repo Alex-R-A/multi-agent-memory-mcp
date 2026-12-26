@@ -1,4 +1,5 @@
 import { isUtf8 } from 'node:buffer';
+import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fail } from './database.js';
 import { exposes, refuseExposed, seal, unseal } from './secrets.js';
@@ -7,8 +8,27 @@ import { oneLine, words } from './text.js';
 const SEEN_DAYS = 60;
 const today = () => Math.floor(Date.now() / 86400000);
 
+// Follows links, so one folder has one memory whatever path was used to reach it.
+export function physicalDirectory(given, mustExist) {
+  let current = given;
+  const missing = [];
+  for (;;) {
+    try {
+      const real = realpathSync.native(current);
+      if (!statSync(real).isDirectory()) fail(`${given} is not a folder`, 'DIRECTORY_ERROR');
+      return path.join(real, ...missing);
+    } catch (error) {
+      if (error.code !== 'ENOENT' || path.dirname(current) === current) throw error;
+      if (mustExist) fail(`There is no folder ${given}. Nothing was saved.`, 'DIRECTORY_ERROR');
+      missing.unshift(path.basename(current));
+      current = path.dirname(current);
+    }
+  }
+}
+
 // What a caller may see from a directory: its own folder, the folders above it, the folders inside it, and global items.
-const PLACE = `(i.dir IN (SELECT value FROM json_each(:up)) OR (i.dir > :from AND i.dir < :to) OR i.global = 1)
+const NEARBY = '(i.dir IN (SELECT value FROM json_each(:up)) OR (i.dir > :from AND i.dir < :to) OR i.global = 1)';
+const PLACE = `${NEARBY}
   AND (i.owner IS NULL OR i.owner IN (:own, :session))`;
 export const VISIBLE = `i.state != 'removed' AND ${PLACE}`;
 
@@ -38,7 +58,8 @@ function distance(item, place) {
 
 export const isAbove = (item, place) => distance(item, place) <= 500;
 
-function nearest(rows, place) {
+// The one rule for which item a name means when several have it.
+export function nearest(rows, place) {
   return rows.sort((a, b) => (a.state === 'removed') - (b.state === 'removed') ||
     distance(a, place) - distance(b, place) || Boolean(b.owner) - Boolean(a.owner) || b.id - a.id)[0];
 }
@@ -50,6 +71,11 @@ export function find(store, place, name) {
   return nearest(store.all(`SELECT i.* FROM items i WHERE i.name = :name AND ${PLACE}`, bind), place) ??
     nearest(store.all(`SELECT i.* FROM aliases a JOIN items i ON i.id = a.item WHERE a.name = :name AND ${PLACE}`, bind), place);
 }
+
+// For a person at a terminal, who may see that other sessions have a personal item of this name.
+export const personalOwners = (store, place, name) => store.all(`SELECT DISTINCT i.owner FROM items i
+  WHERE i.name = :name AND i.owner IS NOT NULL AND ${NEARBY}`, { up: place.bind.up, from: place.bind.from, to: place.bind.to, name })
+  .map((row) => row.owner);
 
 export function locate(store, place, given, { removed = false } = {}) {
   const name = tidyName(given);
@@ -157,6 +183,8 @@ const indexed = (item) => [item.name, item.about, JSON.parse(item.tags).join(' '
 export function save(store, item, body, { why: reason = null, author, call = null, at = new Date().toISOString() }) {
   const why = reason && oneLine(reason);
   const before = item.id === undefined ? null : byId(store, item.id);
+  // A small change is no proof that its author knows what others changed before it.
+  const informed = !before || seenVersion(store, author, before) === before.version;
   const next = { state: 'open', owner: null, global: 0, tags: '[]', position: null, source: null, ...item,
     about: oneLine(item.about), version: (before?.version ?? 0) + 1, updated_at: at, author };
   let stored;
@@ -190,7 +218,7 @@ export function save(store, item, body, { why: reason = null, author, call = nul
   store.run(`INSERT INTO versions (item, version, body, format, about, state, owner, why, author, at, call)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, next.id, next.version, stored.body, stored.format, next.about, next.state,
   next.owner, why, author, at, call);
-  markSeen(store, author, [next]);
+  if (informed) markSeen(store, author, [next]);
   if (!before || body !== undefined || indexed(before) !== indexed(next)) index(store, next, stored, text);
   if (next.kind === 'secret' && before && before.kind !== 'secret') {
     sealHistory(store, next.id);
@@ -215,6 +243,10 @@ function unsealed(store, row) {
 // Turning an ordinary note into a secret must not leave the password readable in its history or in the search index,
 // where a deleted entry's words stay until the index is merged.
 function sealHistory(store, id) {
+  if (store.get("SELECT 1 FROM versions WHERE item = ? AND format = 'binary'", id)) {
+    const { name } = byId(store, id);
+    fail(`${name} held a file that is not text. That version cannot be encrypted and would stay readable. Save the secret under another name. If the old file must go too, ask the user to run: memory-cli erase ${name}`, 'NOT_ALLOWED');
+  }
   for (const { body } of store.all("SELECT DISTINCT body FROM versions WHERE item = ? AND format = 'text'", id)) {
     const text = textOf(store, { body, format: 'text' });
     store.run('UPDATE bodies SET data = ? WHERE id = ?', seal(text), body);
@@ -226,14 +258,21 @@ function sealHistory(store, id) {
   }
 }
 
-export const compactSearch = (store) => store.run("INSERT INTO search (search) VALUES ('optimize')");
+const compactSearch = (store) => store.run("INSERT INTO search (search) VALUES ('optimize')");
 
-export function unread(store, who, items) {
-  return items.filter((item) => item.author !== who.author && (seenVersion(store, who, item) ?? 0) < item.version);
+// Destroys an item with its history. The caller still has to rewrite the file, where deleted text can remain.
+export function destroy(store, item) {
+  const bodies = store.all('SELECT DISTINCT body FROM versions WHERE item = ?', item.id);
+  store.run('DELETE FROM search WHERE rowid = ?', item.id);
+  store.run('DELETE FROM items WHERE id = ?', item.id);
+  for (const { body } of bodies) store.run('DELETE FROM bodies WHERE id = ?', body);
+  compactSearch(store);
 }
 
-export const seenVersion = (store, who, item) =>
-  store.get('SELECT version FROM seen WHERE who = ? AND item = ?', who.author, item.id)?.version;
+export const seenVersion = (store, author, item) =>
+  store.get('SELECT version FROM seen WHERE who = ? AND item = ?', author, item.id)?.version;
+
+export const unread = (store, who, items) => items.filter((item) => (seenVersion(store, who.author, item) ?? 0) < item.version);
 
 export const isCurrent = (store, who, item) => unread(store, who, [item]).length === 0;
 

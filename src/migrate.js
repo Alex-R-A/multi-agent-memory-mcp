@@ -1,4 +1,4 @@
-import { backupDatabase, connect, fail, MemoryError, SCHEMA, SCHEMA_VERSION, Store } from './database.js';
+import { ABOUT_LIMIT, backupDatabase, connect, fail, MemoryError, SCHEMA, SCHEMA_VERSION, Store } from './database.js';
 import { save } from './items.js';
 import { clip, firstLine } from './text.js';
 
@@ -32,7 +32,7 @@ function convert(db, store) {
       const was = JSON.parse(snapshot);
       const body = bodyOf(db, record.id, revision);
       item = save(store, { ...item, owner: was.visibility === 'personal' ? was.owner_session_id : null, global: Number(was.global),
-        state: was.deleted ? 'removed' : 'open', about: clip(was.title ?? firstLine(body), 200), tags: JSON.stringify(was.tags) },
+        state: was.deleted ? 'removed' : 'open', about: clip(was.title ?? firstLine(body), ABOUT_LIMIT), tags: JSON.stringify(was.tags) },
       body, { why: operation === 'delete' ? 'deleted' : null, author, at: changed_at });
     }
   }
@@ -52,7 +52,7 @@ export async function migrateDatabase(explicit) {
     try {
       if (db.prepare('PRAGMA user_version').get().user_version !== 2) fail('Another process upgraded this database', 'SCHEMA_INCOMPATIBLE');
       db.exec(SCHEMA);
-      const items = convert(db, new Store(db, filename));
+      const items = convert(db, new Store(db));
       db.exec(`DROP TABLE memory_chunks; DROP TABLE memory_revisions; DROP TABLE memory_records; DROP TABLE sessions;
         DROP TABLE write_receipts; PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT`);
       try { db.exec('PRAGMA journal_mode = WAL'); } catch { /* Another connection is open; the database works either way. */ }

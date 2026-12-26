@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fail, KINDS } from './database.js';
+import { ABOUT_LIMIT, fail, KINDS, LEVELS, NAME_LIMIT, RULES } from './database.js';
 import { TOOLS } from './definitions.js';
 import {
-  byId, bytesOf, close, countVisible, find as findItem, goals, isAbove, isCurrent, links, LISTED, locate, markSeen, placeGoal, REMOVED,
-  save, scope, search, seenVersion, textOf, tidyName, unread, version, VISIBLE,
+  byId, bytesOf, close, countVisible, find as findItem, goals, isAbove, isCurrent, links, LISTED, locate, markSeen, nearest,
+  physicalDirectory, placeGoal, REMOVED, save, scope, search, seenVersion, textOf, tidyName, unread, version, VISIBLE,
 } from './items.js';
 import { fingerprint, looksSecret } from './secrets.js';
 import { age, clip, count, oneLine, size, words } from './text.js';
@@ -19,10 +19,6 @@ const LINE_LIMIT = 1000;
 const SCAN_LIMIT = 1000000;
 const HISTORY_LIMIT = 40;
 const FILE_LIMIT = 16 * 1024 * 1024;
-const NAME_LIMIT = 120;
-const ABOUT_LIMIT = 200;
-const RULES = ['directive', 'instruction'];
-const LEVELS = ['none', 'shared', 'full'];
 
 function checkArguments(tool, args) {
   const { properties, required } = (TOOLS[tool] ?? fail(`Unknown tool ${tool}`, 'UNKNOWN_TOOL')).input;
@@ -44,24 +40,6 @@ function checkArguments(tool, args) {
       : { array: 'a list of strings', integer: 'a whole number from 1', boolean: 'true or false', string: 'valid text' }[type.type]);
   for (const [name, value] of Object.entries(args)) {
     if (!fits(properties[name], value)) fail(`${name} must be ${wanted(properties[name])}. Nothing was done.`);
-  }
-}
-
-// Follows links, so one folder has one memory whatever path was used to reach it.
-export function physicalDirectory(given, mustExist) {
-  let current = given;
-  const missing = [];
-  for (;;) {
-    try {
-      const real = realpathSync.native(current);
-      if (!statSync(real).isDirectory()) fail(`${given} is not a folder`, 'DIRECTORY_ERROR');
-      return path.join(real, ...missing);
-    } catch (error) {
-      if (error.code !== 'ENOENT' || path.dirname(current) === current) throw error;
-      if (mustExist) fail(`There is no folder ${given}. Nothing was saved.`, 'DIRECTORY_ERROR');
-      missing.unshift(path.basename(current));
-      current = path.dirname(current);
-    }
   }
 }
 
@@ -123,7 +101,7 @@ function start(store, args, { place, who, dir }) {
   const totals = store.get(`SELECT count(*) AS items, count(*) FILTER (WHERE i.kind = 'decision') AS decisions,
     count(i.owner) AS personal FROM items i WHERE ${LISTED}`, place.bind);
   const rules = store.all(`SELECT i.* FROM items i WHERE i.kind IN ('directive', 'instruction') AND i.state = 'open' AND ${LISTED}
-    ORDER BY i.kind, i.id`, place.bind);
+    ORDER BY i.kind, i.id`, place.bind).sort((a, b) => isAbove(b, place) - isAbove(a, place));
   const open = goals(store, place).filter((goal) => goal.state !== 'done');
   const number = (value, unit) => (value ? count(value, unit) : `no ${unit}s`);
   const out = [`${count(totals.items, 'item')} in memory for ${dir}: ${number(rules.length, 'rule')}, ${number(open.length, 'open goal')}, ${number(totals.decisions, 'decision')}, ${totals.personal || 'no'} personal`];
@@ -143,8 +121,9 @@ function start(store, args, { place, who, dir }) {
     let listed = 0;
     for (const rule of rules) {
       const text = textOf(store, version(store, rule));
-      const body = text.length <= Math.min(room, 800) ? text : `${rule.about} (summary; open it before acting on it)`;
-      const entry = `- ${rule.name} [${rule.kind}${rule.global ? ', global' : ''}, saved ${age(rule.updated_at)}${rule.author === who.author ? ' by you' : ''}]: ${body}`;
+      const body = text !== null && text.length <= Math.min(room, 800) ? text : `${rule.about} (summary; open it before acting on it)`;
+      const where = rule.global ? ', global' : isAbove(rule, place) ? '' : `, only for work in ${path.relative(dir, rule.dir)}`;
+      const entry = `- ${rule.name} [${rule.kind}${where}, saved ${age(rule.updated_at)}${rule.author === who.author ? ' by you' : ''}]: ${body}`;
       if (entry.length > room || !add(entry)) break;
       room -= entry.length;
       listed++;
@@ -179,7 +158,7 @@ function start(store, args, { place, who, dir }) {
     if (hits.length) {
       section((listed) => `MATCHES for your task, best ${listed} of ${hits.length}${hits.length > listed ? '; find shows the rest' : ''}`,
         hits.slice(0, 8), 0, null, (hit) => line(byId(store, hit.id), dir) + partial(hit, wanted));
-    } else add('', 'MATCHES for your task: nothing close');
+    } else add('', `MATCHES for your task: ${wanted.length ? 'nothing close' : 'not searched, it has only common words'}`);
   }
   const newest = store.all(`SELECT i.* FROM items i WHERE i.state != 'done' AND ${LISTED} ORDER BY i.updated_at DESC, i.id LIMIT 60`, place.bind)
     .filter((item) => !shown.has(item.id)).slice(0, args.task ? 4 : 8);
@@ -241,6 +220,7 @@ function find(store, args, { place, dir }) {
   }
 
   const wanted = words(query);
+  if (!wanted.length) fail(`"${clip(query, 60)}" has only words that are too common to search. Add a distinctive one, or list the topics with query="/".`);
   const hits = search(store, place, query, { kind });
   if (!hits.length) return nothing();
   const good = wanted.length === 1 ? hits : close(hits);
@@ -415,9 +395,10 @@ function situation(store, who, item) {
   const saved = `saved ${age(item.updated_at)}`;
   if (isCurrent(store, who, item)) return `v${item.version}, ${saved}`;
   const { why } = version(store, item);
-  return seenVersion(store, who, item)
-    ? `changed since you read it: now v${item.version}, ${saved} by another agent${why ? `, because: ${why}` : ''}`
-    : `at v${item.version}, ${saved} by another agent, and you have not opened it`;
+  const by = item.author === who.author ? 'by you' : 'by another agent';
+  return seenVersion(store, who.author, item)
+    ? `changed since you read it: now v${item.version}, ${saved} ${by}${why ? `, because: ${why}` : ''}`
+    : `at v${item.version}, ${saved} ${by}, and you have not opened it`;
 }
 
 function needReason(args, item) {
@@ -475,7 +456,7 @@ function write(store, args, { place, who, dir, call, file }) {
   guardRules(who, args.kind, false);
   const taken = store.all(`SELECT i.* FROM items i WHERE i.name = :name AND ${VISIBLE}`, { ...place.bind, name })
     .filter((item) => isAbove(item, place) && (args.personal ? item.owner === who.own : !item.owner));
-  const prior = taken.find((item) => item.dir === dir) ?? taken.sort((a, b) => b.dir.length - a.dir.length)[0];
+  const prior = nearest(taken, place);
   if (repeated(store, prior, call)) return alreadyDone(prior);
   if (prior) {
     guardRules(who, prior.kind, true);
@@ -487,7 +468,7 @@ function write(store, args, { place, who, dir, call, file }) {
   const about = validAbout(args.about);
   const kind = args.kind ?? prior?.kind ?? (file ? 'file' : 'note');
   const body = file ? file.bytes : args.content?.trim() ? args.content : kind === 'goal' ? about : fail('content or file is required');
-  const saved = file ? `, ${size(file.bytes.length)} copied from the file, checked: identical` : '';
+  const saved = file ? `, ${size(file.bytes.length)} copied from the file` : '';
   const common = { about, kind, source: file?.source ?? null };
   const position = () => (kind === 'goal' ? placeGoal(store, prior ? scope(prior.dir, who) : place, args, prior?.id) : null);
   if (prior) {
@@ -497,7 +478,8 @@ function write(store, args, { place, who, dir, call, file }) {
       global: args.global === undefined ? prior.global : Number(args.global),
       position: kind === 'goal' && prior.kind === 'goal' && args.before === undefined ? prior.position : position(),
     }, body, { why: args.why.trim(), author: who.author, call });
-    return `Saved ${next.name} v${next.version}${saved}${prior.state === 'doubtful' ? '. It was marked doubtful; it is open again' : ''}`;
+    const where = next.dir === dir ? '' : next.global ? ', the global item' : ` in ${next.dir}`;
+    return `Saved ${next.name} v${next.version}${where}${saved}${prior.state === 'doubtful' ? '. It was marked doubtful; it is open again' : ''}`;
   }
   const topic = name.includes('/') ? `${name.split('/')[0].toLowerCase()}/` : null;
   const related = topic ? search(store, place, `${name.replace(/[/_-]/g, ' ')} ${about}`)

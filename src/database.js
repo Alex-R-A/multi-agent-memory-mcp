@@ -4,9 +4,15 @@ import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 
 const APPLICATION_ID = 0x4d4d4350;
+const SQLITE_BUSY = 5;
+const SQLITE_LOCKED = 6;
 export const SCHEMA_VERSION = 3;
 export const KINDS = ['note', 'decision', 'goal', 'directive', 'instruction', 'file', 'secret'];
+export const RULES = ['directive', 'instruction'];
 export const STATES = ['open', 'working', 'done', 'doubtful', 'removed'];
+export const LEVELS = ['none', 'shared', 'full'];
+export const NAME_LIMIT = 120;
+export const ABOUT_LIMIT = 200;
 
 const list = (values) => values.map((value) => `'${value}'`).join(', ');
 
@@ -67,7 +73,7 @@ export const SCHEMA = `
   CREATE TABLE child_keys (
     session TEXT NOT NULL,
     key TEXT NOT NULL,
-    level TEXT NOT NULL CHECK (level IN ('none', 'shared', 'full')),
+    level TEXT NOT NULL CHECK (level IN (${list(LEVELS)})),
     PRIMARY KEY (session, key)
   ) STRICT, WITHOUT ROWID;
   CREATE VIRTUAL TABLE search USING fts5(
@@ -87,9 +93,10 @@ export function fail(message, code = 'INVALID_ARGUMENT') {
   throw new MemoryError(code, message);
 }
 
+// Only SQLite's own errors are renamed, so that a mistake in this code is not reported as a damaged database.
 function databaseError(error) {
-  if (error instanceof MemoryError) return error;
-  if (/\b(?:locked|busy)\b/i.test(error.message)) {
+  if (error.code !== 'ERR_SQLITE_ERROR') return error;
+  if ([SQLITE_BUSY, SQLITE_LOCKED].includes(error.errcode & 0xff)) {
     return new MemoryError('DATABASE_BUSY', 'Another agent is saving right now. Nothing was done. Repeat the same call.');
   }
   return new MemoryError('DATABASE_ERROR', error.message);
@@ -98,10 +105,7 @@ function databaseError(error) {
 export class Store {
   #statements = new Map();
 
-  constructor(db, filename) {
-    this.db = db;
-    this.filename = filename;
-  }
+  constructor(db) { this.db = db; }
 
   #prepare(sql) {
     let statement = this.#statements.get(sql);
@@ -198,13 +202,13 @@ export function connect(explicit) {
 }
 
 export function openStore(explicit) {
-  const { db, filename, version } = connect(explicit);
+  const { db, version } = connect(explicit);
   if (version !== SCHEMA_VERSION) {
     db.close();
     fail(version < SCHEMA_VERSION ? 'The database is from an older version. Upgrade it with: memory-cli migrate'
       : 'The database is from a newer version of this server', 'SCHEMA_INCOMPATIBLE');
   }
-  return new Store(db, filename);
+  return new Store(db);
 }
 
 export async function backupDatabase(db, target) {

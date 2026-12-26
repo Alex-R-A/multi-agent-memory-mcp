@@ -57,6 +57,28 @@ test('a password repeated in readable fields is refused', (t) => {
   assert.match(call('A', 'mark', { name: secret.name, state: 'removed', why: `${PASSWORD} expired` }), /^!INVALID_ARGUMENT: Part of the secret/);
 });
 
+test('a repeated password is noticed in the forms agents write it, and an address may repeat', (t) => {
+  const { call } = memory(t);
+  const save = (content, about) => call('A', 'write', { name: `ops/n${Math.random()}`, kind: 'secret', content, about });
+  for (const content of ['DB_PASSWORD=Heron77xy', '{"token":"Heron77xy"}', 'The password is Heron77xy.', 'ops:Heron77xy', "pass='Heron77xy';", 'password: Heron77xy']) {
+    assert.match(save(content, 'Login, password Heron77xy'), /^!INVALID_ARGUMENT: Part of the secret/, content);
+  }
+  for (const content of ['P@ssw0rd-9', 'user ops password P@ssw0rd-9', 'The password is P@ssw0rd-9.', '{"password": "P@ssw0rd-9"}']) {
+    assert.match(save(content, 'Login P@ssw0rd-9'), /Part of the secret/, `${content} looks like an address`);
+  }
+  assert.match(save('ops Heron=77;9x', 'Login Heron=77;9x'), /Part of the secret/, 'a password may hold any character');
+  for (const address of ['https://db1.example.com:5432/app', 'db1.example.com', 'db1.example.com:5432', '192.168.1.120', 'deploy@server-01', '/etc/app/config-2.json', '2026-12-25']) {
+    assert.match(save(`for ${address}, password Heron77xy`, `Login for ${address}`), /^Saved/, address);
+  }
+});
+
+test('a file that is not text cannot be turned into a secret, because its old version would stay readable', (t) => {
+  const { call, project } = memory(t);
+  writeFileSync(path.join(project, 'store.bin'), Buffer.from([0, 1, 2]));
+  call('A', 'write', { name: 'ops/store', about: 'Key store', file: 'store.bin' });
+  assert.match(call('A', 'write', { name: 'ops/store', about: 'Key store', content: 'x', kind: 'secret', why: 'w' }), /^!NOT_ALLOWED: .*another name/);
+});
+
 test('turning a note into a secret also seals its earlier versions', (t) => {
   const { call, ...space } = memory(t);
   call('A', 'write', { name: 'ops/db-login', about: 'Login', content: `password ${PASSWORD}` });
@@ -95,11 +117,12 @@ test('the stored record of a call does not let anyone test guesses of a password
 });
 
 test('a key file can be saved, but only as a secret', (t) => {
-  const { call, project } = memory(t);
+  const { call, project, store } = memory(t);
   writeFileSync(path.join(project, 'server.pem'), 'KEY-abc-12345');
   assert.match(call('A', 'write', { name: 'ops/key', about: 'Server key', file: 'server.pem' }), /^!LOOKS_SECRET.*kind="secret"/);
   assert.match(call('A', 'write', { name: 'ops/key', about: 'Server key', file: 'server.pem', kind: 'secret' }), /^Saved/);
   assert.match(call('B', 'read', { name: 'ops/key' }), /KEY-abc-12345/);
+  assert.equal(store.get('SELECT source FROM items').source, null, 'a hash would let someone test guesses');
 });
 
 test('erasing needs a person, asks for the name and leaves no trace on disk', { skip: process.platform === 'win32' }, (t) => {
@@ -107,25 +130,34 @@ test('erasing needs a person, asks for the name and leaves no trace on disk', { 
   call('A', 'write', { name: 'ops/oops', about: 'a mistake', content: `password ${PASSWORD}` });
   call('A', 'edit', { name: 'ops/oops', new: 'more' });
   call('A', 'write', { name: 'ops/keep', about: 'keep', content: 'zebra' });
-  const args = [path.join(repository, 'src/cli.js'), '--db', database, '--directory', project, 'erase', 'ops/oops'];
-  const piped = spawnSync(process.execPath, args, { encoding: 'utf8', env: environment, input: 'ops/oops\n' });
+  for (const session of ['A', 'B']) call(session, 'write', { name: 'ops/mine', about: 'personal mistake', content: `of ${session}`, personal: true });
+  const command = (...rest) => [path.join(repository, 'src/cli.js'), '--db', database, '--directory', project, 'erase', ...rest];
+  const piped = spawnSync(process.execPath, command('ops/oops'), { encoding: 'utf8', env: environment, input: 'ops/oops\n' });
   assert.match(piped.stderr, /^NOT_ALLOWED.*person at a terminal/);
-  const terminal = (answer) => spawnSync('python3', ['-c', `import os, pty, sys
+  const terminal = (answer, args = command(answer)) => spawnSync('python3', ['-c', `import os, pty, sys
 pid, fd = pty.fork()
 if pid == 0: os.execv(sys.argv[1], sys.argv[1:])
-out = b''
-while b'erase it: ' not in out: out += os.read(fd, 4096)
-os.write(fd, b'${answer}\\n')
+out, answered = b'', False
 while True:
     try: part = os.read(fd, 4096)
     except OSError: break
     if not part: break
     out += part
+    if b'erase it: ' in out and not answered:
+        answered = True
+        os.write(fd, b'${answer}\\n')
 print(out.decode())`, process.execPath, ...args], { encoding: 'utf8', env: environment }).stdout;
-  assert.match(terminal('ops/wrong'), /does not match\. Nothing was erased/);
+  assert.match(terminal('ops/wrong', command('ops/oops')), /does not match\. Nothing was erased/);
   assert.match(call('A', 'read', { name: 'ops/oops' }), new RegExp(PASSWORD));
   assert.match(terminal('ops/oops'), /all 2 of its versions[\s\S]*Erased ops\/oops/);
   assert.match(call('A', 'read', { name: 'ops/oops' }), /^!NOT_FOUND/);
+  assert.match(terminal('ops/mine'), /2 sessions have a personal item.*--session/);
+  assert.match(terminal('ops/mine', command('ops/mine', '--session', 'B')), /Erased ops\/mine/);
+  assert.match(call('B', 'read', { name: 'ops/mine' }), /^!NOT_FOUND/);
+  assert.match(call('A', 'read', { name: 'ops/mine' }), /of A/);
+  call('A', 'write', { name: 'ops/mine', about: 'shared namesake', content: 'for all' });
+  assert.match(terminal('ops/mine'), /Not included: a personal item of the same name.*--session: A[\s\S]*shared namesake[\s\S]*Erased/);
+  assert.match(terminal('ops/mine'), /personal item of session A[\s\S]*Erased ops\/mine/);
   assert.match(call('A', 'find', { query: 'zebra' }), /ops\/keep/);
   assert.equal(onDisk(space).includes(PASSWORD), false);
 });

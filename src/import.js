@@ -1,11 +1,10 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { fail } from './database.js';
-import { bytesOf, save, scope, tidyName, version } from './items.js';
+import { ABOUT_LIMIT, fail, NAME_LIMIT } from './database.js';
+import { bytesOf, physicalDirectory, save, scope, tidyName, version } from './items.js';
 import { holdsCredential } from './secrets.js';
 import { clip, firstLine, oneLine } from './text.js';
-import { physicalDirectory } from './tools.js';
 
 const encode = (folder) => folder.replace(/[^a-zA-Z0-9]/g, '-');
 
@@ -84,7 +83,7 @@ export function importNotes(store, directory, notes, source) {
   store.write(() => {
     for (const note of notes) {
       const name = tidyName(note.name);
-      if (!note.body.trim() || name.length > 120) {
+      if (!note.body.trim() || name.length > NAME_LIMIT) {
         result.skipped.push(note.file);
         continue;
       }
@@ -93,15 +92,19 @@ export function importNotes(store, directory, notes, source) {
         continue;
       }
       const item = store.get('SELECT * FROM items WHERE dir = ? AND name = ? AND owner IS NULL ORDER BY state = \'removed\' LIMIT 1', place.dir, name);
-      const fields = { dir, name, kind: item?.kind ?? 'note', about: clip(oneLine(note.about) || name, 200), tags: JSON.stringify(note.tags) };
+      const fields = { dir, name, kind: item?.kind ?? 'note', about: clip(oneLine(note.about) || name, ABOUT_LIMIT), tags: JSON.stringify(note.tags) };
       const at = new Date(statSync(note.file).mtimeMs).toISOString();
       if (!item) {
         save(store, fields, note.body, { author, at, call: null });
         result.added++;
       } else if (item.author !== author) result.kept++;
-      else if (bytesOf(store, version(store, item)).equals(Buffer.from(note.body))) result.same++;
       else {
-        save(store, { ...item, ...fields }, note.body, { author, at, why: `the ${source} note changed` });
+        const sameText = bytesOf(store, version(store, item)).equals(Buffer.from(note.body));
+        if (sameText && item.about === fields.about) {
+          result.same++;
+          continue;
+        }
+        save(store, { ...item, ...fields }, sameText ? undefined : note.body, { author, at, why: `the ${source} note changed` });
         result.updated++;
       }
     }
