@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { KINDS, LEVELS, STATES } from './database.js';
 
-export const VERSION = '0.6.0';
+export const VERSION = '0.6.1';
 const repoRoot = path.resolve(import.meta.dirname, '..');
 export const COMMIT = (() => {
   try {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -8,7 +8,7 @@ import { backupDatabase } from './backup.js';
 import { contradictions, createDatabase, databaseFile, fail, MemoryError, openStore } from './database.js';
 import { TOOLS } from './definitions.js';
 import { claudeProjects, importNotes, serenaNotes } from './import.js';
-import { byId, destroy, find, locate, personalOwners, physicalDirectory, removedNamesakes, scope, tidyName } from './items.js';
+import { byId, destroy, find, locate, nearest, personalOwners, physicalDirectory, removedNamesakes, save, scope, tidyName } from './items.js';
 import { failure, record, removeLog, report } from './log.js';
 import { migrateDatabase } from './migrate.js';
 import { holdsCredential } from './secrets.js';
@@ -36,6 +36,8 @@ Upkeep:
   erase NAME                destroy an item and its history for good; asks a person at a terminal
       --session ID          the session whose personal item it is, when several have one
       --removed             the item of that name that was marked removed, not the present one
+  move NAME... --to DIR --why TEXT  move shared, non-goal items to another folder
+      --dry-run             show each name, old folder and new folder without changing anything
 
   --db FILE         database (default: MEMORY_MCP_DATABASE, then ~/.memory-mcp/memory.sqlite3)
   --directory DIR   project folder (default: the current folder)
@@ -138,6 +140,56 @@ async function erase(store, name, directory, session, removed) {
   print(`Erased ${item.name}`);
 }
 
+// Moves shared non-goal items to another folder in place. All checks and saves are one transaction.
+function move(store, names, to, why, directory, session, dryRun) {
+  if (!names.length) fail('Give at least one item name to move');
+  if (!to) fail('--to DIR is required');
+  if (!why?.trim()) fail('--why is required');
+  const source = physicalDirectory(directory, true);
+  const cwdTarget = path.resolve(process.cwd(), to);
+  const sourceTarget = path.resolve(directory, to);
+  const target = physicalDirectory(!existsSync(cwdTarget) && existsSync(sourceTarget) ? sourceTarget : cwdTarget, true);
+  const prepare = () => {
+    const place = scope(source, { own: '', session: '' });
+    const selected = [];
+    const seen = new Set();
+    for (const given of names) {
+      const name = tidyName(given);
+      if (!name) fail('Item names cannot be empty');
+      const candidates = store.all(`SELECT i.* FROM items i WHERE i.name = :name AND i.state != 'removed'
+        AND (i.dir IN (SELECT value FROM json_each(:up)) OR (i.dir > :from AND i.dir < :to) OR i.global = 1)`,
+      { name, up: place.bind.up, from: place.bind.from, to: place.bind.to });
+      const item = nearest(candidates, place);
+      if (!item) fail(`No item named "${name}". Nothing was moved.`, 'NOT_FOUND');
+      if (item.kind === 'goal') fail(`Cannot move goal ${item.name}. Goals keep their folder. Nothing was moved.`, 'NOT_ALLOWED');
+      if (item.owner) fail(`Cannot move personal item ${item.name}. Only shared items can be moved. Nothing was moved.`, 'NOT_ALLOWED');
+      if (seen.has(item.id)) fail(`The item ${item.name} was named twice. Nothing was moved.`, 'INVALID_ARGUMENT');
+      const taken = store.get("SELECT name FROM items WHERE dir = ? AND name = ? AND state != 'removed'", target, item.name);
+      if (taken) fail(`${item.name} is already taken in ${target}. Nothing was moved.`, 'ALREADY_EXISTS');
+      seen.add(item.id);
+      selected.push(item);
+    }
+    return selected;
+  };
+  if (dryRun) {
+    const selected = store.read(prepare);
+    for (const item of selected) print(`Would move ${item.name} from ${item.dir} to ${target}`);
+    return;
+  }
+  const moved = store.write(() => {
+    const selected = prepare();
+    const done = [];
+    for (const item of selected) {
+      const next = save(store, { ...item, dir: target }, undefined, {
+        why: `moved from ${item.dir}: ${why.trim()}`, author: session, call: null, at: item.updated_at,
+      });
+      done.push({ item, next });
+    }
+    return done;
+  });
+  for (const { item } of moved) print(`Moved ${item.name} from ${item.dir} to ${target}`);
+}
+
 async function backUp(store, file) {
   print(`Copied to ${await backupDatabase(store.db, path.resolve(file ?? fail('Give the file to write')))}`);
   const wrong = store.read(() => contradictions(store));
@@ -163,13 +215,15 @@ try {
     options: {
       db: { type: 'string' }, args: { type: 'string' }, session: { type: 'string' }, directory: { type: 'string' },
       days: { type: 'string' }, 'dry-run': { type: 'boolean' }, removed: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      to: { type: 'string' }, why: { type: 'string' },
     },
   });
-  const [, argument, ...extra] = positionals;
-  [command] = positionals;
+  const [first, ...args] = positionals;
+  command = first;
+  const [argument] = args;
   database = databaseFile(values.db);
   if (values.help || !command) print(HELP);
-  else if (extra.length) fail(`Too many arguments: ${extra.join(' ')}`);
+  else if (command !== 'move' && args.length > 1) fail(`Too many arguments: ${args.slice(1).join(' ')}`);
   else if (command === 'init') print(`Created ${createDatabase(values.db)}`);
   else if (command === 'migrate') {
     const { filename, migrated, items, backup } = await migrateDatabase(values.db);
@@ -181,18 +235,19 @@ try {
   } else {
     store = openStore(values.db);
     const directory = path.resolve(values.directory ?? process.cwd());
+    const session = values.session ?? process.env.CLAUDE_CODE_SESSION_ID ?? process.env.CODEX_THREAD_ID ?? 'cli';
     if (command === 'backup') await backUp(store, argument);
     else if (command === 'import') importAll(store, argument, values.directory && directory, values['dry-run']);
     else if (command === 'erase') await erase(store, argument, directory, values.session, values.removed);
+    else if (command === 'move') move(store, args, values.to, values.why, directory, session, values['dry-run']);
     else if (command === 'hook') hook(store);
     else if (command in TOOLS) {
       const json = values.args === '-' ? readFileSync(0, 'utf8') : values.args ?? '{}';
-      let args;
-      try { args = JSON.parse(json); } catch { fail('--args must be valid JSON'); }
-      if (args === null || typeof args !== 'object' || Array.isArray(args)) fail('--args must be a JSON object');
-      const session = values.session ?? process.env.CLAUDE_CODE_SESSION_ID ?? process.env.CODEX_THREAD_ID ?? 'cli';
+      let toolArgs;
+      try { toolArgs = JSON.parse(json); } catch { fail('--args must be valid JSON'); }
+      if (toolArgs === null || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) fail('--args must be a JSON object');
       logged = true;
-      print(runTool(store, command, args, { session, dir: directory, host: 'cli' }));
+      print(runTool(store, command, toolArgs, { session, dir: directory, host: 'cli' }));
     } else fail(`Unknown command ${command}. See memory-cli --help`);
   }
 } catch (error) {
