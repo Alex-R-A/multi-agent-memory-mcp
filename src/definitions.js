@@ -1,6 +1,6 @@
 import { KINDS, LEVELS, STATES } from './database.js';
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 
 const string = { type: 'string' };
 const boolean = { type: 'boolean' };
