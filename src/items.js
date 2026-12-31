@@ -186,6 +186,23 @@ export function close(hits) {
   return hits.filter((hit) => hit.strength >= 0.15 && hit.strength >= best * 0.45);
 }
 
+// Shared items outside what this place sees that have every query word, counted by folder. No item names leave here.
+export function elsewhereMatches(store, place, query, { kind = null } = {}) {
+  const wanted = words(query);
+  if (!wanted.length) return [];
+  return store.all(`SELECT i.dir, count(*) AS n FROM search JOIN items i ON i.id = search.rowid
+    WHERE search MATCH :match AND i.state != 'removed' AND i.owner IS NULL AND i.kind != 'secret'
+      AND (:kind IS NULL OR i.kind = :kind) AND NOT (${NEARBY})
+    GROUP BY i.dir ORDER BY n DESC, i.dir`, { up: place.bind.up, from: place.bind.from, to: place.bind.to, kind, match: wanted.map(term).join(' AND ') });
+}
+
+// The same for a read by an exact name.
+export function elsewhereNamed(store, place, name) {
+  return store.all(`SELECT i.dir, count(*) AS n FROM items i
+    WHERE i.name = :name AND i.state != 'removed' AND i.owner IS NULL AND i.kind != 'secret' AND NOT (${NEARBY})
+    GROUP BY i.dir ORDER BY n DESC, i.dir`, { up: place.bind.up, from: place.bind.from, to: place.bind.to, name });
+}
+
 export const byId = (store, id) => store.get('SELECT * FROM items WHERE id = ?', id);
 
 export function goals(store, place) {

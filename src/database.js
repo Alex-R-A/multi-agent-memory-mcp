@@ -113,6 +113,12 @@ export class Store {
 
   refusals = new Map();
 
+  // Refused saves waiting for a later save of the same name, by session. See runTool in tools.js.
+  unsaved = new Map();
+
+  // Set by runTool, so that a refused save is logged when the store closes.
+  flushUnsaved = null;
+
   #statements = new Map();
 
   #files = null;
@@ -178,11 +184,19 @@ export class Store {
 
   write(callback) { return this.#transaction('BEGIN IMMEDIATE', callback); }
 
-  issue(issue, detail) { this.issues.push({ issue, detail }); }
+  issue(issue, detail, extra = {}) {
+    const frames = String(new Error().stack ?? '').split('\n')
+      .filter((line) => /^\s+at /.test(line) && !line.includes('node:') && !line.includes('/src/database.js:'));
+    const match = frames.length ? /\/src\/([^:\s)]+):(\d+)(?::\d+)?/.exec(frames[0]) : null;
+    this.issues.push({ issue, detail, ...(match ? { where: `src/${match[1]}:${match[2]}` } : {}), ...extra });
+  }
 
   close() {
-    this.#statements.clear();
-    this.db.close();
+    try { this.flushUnsaved?.(); } finally {
+      this.flushUnsaved = null;
+      this.#statements.clear();
+      this.db.close();
+    }
   }
 }
 

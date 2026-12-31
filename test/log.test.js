@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { VERSION } from '../src/definitions.js';
 import { CODES, ISSUES } from '../src/log.js';
 import { environment, mcp, memory, repository } from './helpers.js';
 
@@ -103,6 +104,22 @@ const PROVOKE = {
     for (let k = 0; k < 40; k++) call('A', 'edit', { name: 'a/b', about: `x${k}`, why: 'z'.repeat(800) });
     call('A', 'read', { name: 'a/b', history: true });
   },
+  'found-elsewhere': ({ call, other }) => {
+    call('A', 'write', { name: 'k/port', about: 'kiosk port', content: 'kiosk port 9444', directory: other });
+    assert.match(call('A', 'find', { query: 'kiosk port' }), /^No item here has all your words\. Elsewhere:/);
+  },
+  'not-saved': ({ call }) => {
+    call('A', 'write', { name: 'n/saved', about: 'first' });
+    assert.match(call('A', 'write', { name: 'n/saved', about: 'second' }), /^!ALREADY_EXISTS/);
+    for (let k = 0; k < 5; k++) call('A', 'find', { query: 'zebra' });
+  },
+  'import-skipped': (space) => {
+    const folder = path.join(space.root, '.serena', 'memories');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, 'empty.md'), '\n');
+    writeFileSync(path.join(folder, 'held.md'), 'Deploy: password: heron77');
+    assert.match(cli(space, ['import', 'serena']).stdout, /0 added/);
+  },
 };
 
 test('every defined issue is logged when it happens, once and as nothing else', async (t) => {
@@ -115,7 +132,15 @@ test('every defined issue is logged when it happens, once and as nothing else', 
       assert.deepEqual(names(space), [issue]);
       t.mock.restoreAll();
       const { stdout } = cli(space, ['log']);
-      assert.ok(stdout.startsWith('1 issue in the last 30 days, 1 new') && stdout.includes(`\n${issue}, 1: ${ISSUES[issue]}\n  NEW `), stdout);
+      assert.ok(stdout.startsWith('1 issue in the last 30 days, 1 new') && stdout.includes(`\n${issue}, 1: ${ISSUES[issue].description} (look at: ${ISSUES[issue].lookAt})\n  NEW `), stdout);
+      assert.ok(stdout.includes(`memory ${VERSION}`), stdout);
+      assert.match(stdout, /expected \d+, actual \d+/, stdout);
+      const [entry] = logOf(space);
+      assert.equal(entry.version, VERSION);
+      assert.equal(typeof entry.expected, 'number');
+      assert.equal(typeof entry.actual, 'number');
+      assert.match(entry.where, /^src\/[a-z]+\.js:\d+/);
+      assert.equal(entry.lookAt, ISSUES[issue].lookAt);
     });
   }
 });

@@ -3,10 +3,21 @@ const COMMON = new Set(`the and for with that this what was were are is in on of
   where when how why who has have had can could should would will you your our us me my let get got there some any out
   off if so now just also then than they them`.split(/\s+/));
 const MAX_WORDS = 32;
+// A dotted version such as 0.1.1 is one word, not the single digits 0, 1 and 1 that would be dropped.
+const TOKEN = /[\p{L}_]*\d+(?:\.\d+)+|[\p{L}\p{N}_]+/gu;
+
+function distinctive(query) {
+  const found = String(query ?? '').toLowerCase().match(TOKEN) ?? [];
+  return [...new Set(found.filter((word) => word.length > 1 && !COMMON.has(word)))];
+}
 
 export function words(query) {
-  const found = query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
-  return [...new Set(found.filter((word) => word.length > 1 && !COMMON.has(word)))].slice(0, MAX_WORDS);
+  return distinctive(query).slice(0, MAX_WORDS);
+}
+
+// How many distinctive words a query has beyond the first 32 that are searched.
+export function wordsCut(query) {
+  return Math.max(0, distinctive(query).length - MAX_WORDS);
 }
 
 // Summaries and reasons are one line. Reading a text column back stops at a zero byte, so none may be stored.

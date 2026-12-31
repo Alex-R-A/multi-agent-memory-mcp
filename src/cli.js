@@ -51,15 +51,24 @@ const reportSecret = (files) => files.forEach((file) =>
 
 function importAll(store, source, directory, dryRun) {
   const jobs = [];
+  const logSkipped = (folder, detail, expected, actual) => {
+    if (!dryRun) record(store.file, { issue: 'import-skipped', detail, expected, actual, host: 'cli',
+      session: process.env.CLAUDE_CODE_SESSION_ID, dir: folder, tool: 'memory-cli import' });
+  };
   if (source === 'serena') jobs.push({ folder: physicalDirectory(directory ?? process.cwd(), true), notes: serenaNotes(directory ?? process.cwd()) });
   else if (source === 'claude') {
     const only = directory === undefined ? null : physicalDirectory(directory, true);
+    const base = directory ?? physicalDirectory(process.cwd(), false);
     for (const { encoded, folders, notes } of claudeProjects()) {
       const folder = folders.length === 1 ? physicalDirectory(folders[0], true) : null;
       if (only && folder !== only) continue;
-      if (!folder) print(`SKIPPED ${encoded}: ${count(notes.length, 'note')}, ${folders.length ? `fits ${folders.join(' and ')}` : 'its folder is gone'}`);
-      else if (folder === homedir() && !only) print(`SKIPPED ${folder}: ${count(notes.length, 'note')}. Every project below would see them; to do it anyway pass --directory ${folder}`);
-      else jobs.push({ folder, notes });
+      if (!folder) {
+        print(`SKIPPED ${encoded}: ${count(notes.length, 'note')}, ${folders.length ? `fits ${folders.join(' and ')}` : 'its folder is gone'}`);
+        logSkipped(base, `${count(notes.length, 'note')} skipped for ${encoded}: ${folders.length ? `fits ${folders.join(' and ')}` : 'its folder is gone'}`, notes.length, 0);
+      } else if (folder === homedir() && !only) {
+        print(`SKIPPED ${folder}: ${count(notes.length, 'note')}. Every project below would see them; to do it anyway pass --directory ${folder}`);
+        logSkipped(folder, `${count(notes.length, 'note')} skipped: every project below would see them`, notes.length, 0);
+      } else jobs.push({ folder, notes });
     }
   } else fail('import claude or import serena');
   let total = 0;
@@ -74,6 +83,13 @@ function importAll(store, source, directory, dryRun) {
     print(`${folder}: ${added} added, ${updated} updated, ${same} unchanged, ${kept} kept because they changed here${skipped.length ? `, skipped, empty, with too long a name or with the name of another: ${skipped.join(', ')}` : ''}`);
     reportSecret(secret);
     for (const file of differ) print(`  KEPT AS IT IS HERE, but the note says something else: ${file}`);
+    if (skipped.length || secret.length) {
+      const detail = [
+        skipped.length && `${count(skipped.length, 'note')} skipped`,
+        secret.length && `${count(secret.length, 'note')} held back as possible secrets`,
+      ].filter(Boolean).join(', ');
+      logSkipped(folder, detail, notes.length, added + updated + same + kept);
+    }
   }
   print(`${count(total, 'note')} in ${count(jobs.length, 'project')}${dryRun ? '. Nothing was saved.' : ''}`);
 }
