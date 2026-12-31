@@ -36,6 +36,7 @@ If this memory could not do something that you or the user needed, or misled you
 export const TOOLS = {
   start: tool('Call before your first reply, whatever the request, and again after your context is compacted. Returns the rules to follow, open goals, items matching your task and a map of topics. It says what it left out.', {
     task: describe(string, 'What you are working on, in the words the user used. Matching items are listed first.'),
+    role: describe(string, 'Role label: shows the role/<label> item in full and lists what others saved since its last save.'),
   }),
   find: tool('Search names, summaries, tags and full text. Any matching word counts; the best matches come first, each with one matching line and a count of the others. A topic such as booking/ lists that topic; / lists all topics.', {
     query: string,

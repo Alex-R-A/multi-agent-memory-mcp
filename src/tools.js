@@ -5,7 +5,7 @@ import path from 'node:path';
 import { ABOUT_ACCEPTED, ABOUT_LIMIT, fail, KINDS, LEVELS, NAME_LIMIT, RULES } from './database.js';
 import { TOOLS, VERSION } from './definitions.js';
 import {
-  byId, bytesOf, close, countVisible, distance, goals, isAbove, isCurrent, links, LISTED, locate, locateToChange, markSeen, nearest,
+  byId, bytesOf, close, countVisible, distance, documentFrequency, goals, isAbove, isCurrent, links, LISTED, locate, locateToChange, markSeen, nearest,
   physicalDirectory, PLACE, placeGoal, REMOVED, renamedFrom, save, scope, search, seenVersion, textOf, tidyName, unread, version, VISIBLE,
 } from './items.js';
 import { CODE_OF, failure, freshIssues, isStuck, record } from './log.js';
@@ -14,6 +14,7 @@ import { age, clip, count, oneLine, size, slug, words } from './text.js';
 
 const START_LIMIT = 9400;
 const RULES_LIMIT = 5000;
+const ROLE_LIMIT = 2000;
 const HOOK_LIMIT = 9900;
 const HOOK_HEADING_RESERVE = 160;
 const SYNONYMS = { request: 'task', summary: 'about', reason: 'why' };
@@ -167,6 +168,39 @@ function lookForMoved(store, dir) {
   if (old) store.issue('moved-folder', `${count(old.n, 'item')} at ${old.dir}`);
 }
 
+const linesLength = (lines) => lines.reduce((sum, entry) => sum + entry.length + 1, 0);
+
+function visibleRoleNames(store, place) {
+  return store.all(`SELECT DISTINCT i.name FROM items i WHERE i.name >= 'role/' AND i.name < 'role0' AND ${LISTED}
+    ORDER BY i.name`, place.bind).map((row) => row.name);
+}
+
+function roleNoteLines(store, item, dir, preface = null) {
+  const lines = preface ? [preface] : [];
+  lines.push(`ROLE ${line(item, dir)}`);
+  const raw = textOf(store, version(store, item));
+  if (raw === null) return lines;
+  const text = raw.trim();
+  if (text && text !== item.about) {
+    const shown = text.length > ROLE_LIMIT ? text.slice(0, ROLE_LIMIT).toWellFormed() : text;
+    lines.push(`    ${shown.replaceAll('\n', '\n    ')}`);
+  }
+  if (text.length > ROLE_LIMIT) lines.push(`    (+${size(text.length - ROLE_LIMIT)}, read name="${item.name}")`);
+  return lines;
+}
+
+function roleSinceLines(store, place, who, item) {
+  const at = store.get('SELECT rowid AS at FROM versions WHERE item = ? AND version = ?', item.id, item.version).at;
+  const rows = store.all(`SELECT i.*, max(v.rowid) AS lastsave FROM versions v JOIN items i ON i.id = v.item
+    WHERE v.rowid > :after AND v.author != :me AND i.state != 'removed' AND ${PLACE}
+    GROUP BY i.id ORDER BY lastsave DESC`, { ...place.bind, after: at, me: who.author });
+  const newest = rows.slice(0, 3);
+  return [
+    `Saved since your role note (${age(item.updated_at)}): ${count(rows.length, 'item')}${newest.length ? `; newest ${newest.length}:` : ''}`,
+    ...newest.map((row) => `  ${row.name}: ${row.about}`),
+  ];
+}
+
 function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }) {
   const totals = store.get(`SELECT count(*) AS items, count(*) FILTER (WHERE i.kind = 'decision') AS decisions,
     count(i.owner) AS personal, count(*) FILTER (WHERE i.global = 0) AS here FROM items i WHERE ${LISTED}`, place.bind);
@@ -181,8 +215,50 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
   const closingLine = args.task
     ? 'Not listed here does not mean not saved. find covers this folder, its subfolders, its parents and globals; removed items are excluded.'
     : 'Pass task="what you are working on" to see matching items first. find covers this folder, its subfolders, its parents and globals; removed items are excluded.';
+
+  const requestedRole = args.role?.trim();
+  let roleItem = null;
+  let roleLines = [];
+  if (requestedRole) {
+    const roleName = `role/${requestedRole}`;
+    roleItem = nearest(store.all(`SELECT i.* FROM items i WHERE i.name = :name AND ${LISTED}`, { ...place.bind, name: roleName }), place) ?? null;
+    roleLines = roleItem ? roleNoteLines(store, roleItem, dir)
+      : [`ROLE ${roleName} not found.`, `Existing role notes: ${visibleRoleNames(store, place).join(', ') || 'none'}.`, 'To save a role note: write name="role/<label>".'];
+  } else {
+    roleItem = store.all(`SELECT i.*, max(v.rowid) AS lastsave FROM items i JOIN versions v ON v.item = i.id
+      WHERE i.name >= 'role/' AND i.name < 'role0' AND v.author = :me AND ${LISTED}
+      GROUP BY i.id ORDER BY lastsave DESC LIMIT 1`, { ...place.bind, me: who.author })[0] ?? null;
+    if (roleItem) roleLines = roleNoteLines(store, roleItem, dir, `Using ${roleItem.name}, the role note this session saved most recently.`);
+  }
+  const roleEndLine = !roleItem
+    ? (() => {
+      const names = visibleRoleNames(store, place);
+      return names.length
+        ? `Role notes: ${names.join(', ')}. Load one: call start role=<name>.`
+        : 'No role notes yet. To save one: write name="role/<label>"; to load one: call start role=<name>.';
+    })()
+    : null;
+  const sinceLines = roleItem ? roleSinceLines(store, place, who, roleItem) : [];
+
+  const allWanted = args.task?.trim() ? words(args.task) : [];
+  const selectedWords = allWanted
+    .map((word, index) => ({ word, index, count: documentFrequency(store, place, word) }))
+    .sort((a, b) => {
+      const left = a.count || Infinity;
+      const right = b.count || Infinity;
+      return left === right ? a.index - b.index : left - right;
+    })
+    .slice(0, 5).map((entry) => entry.word);
+  const matchedLine = selectedWords.length ? `matched on: ${selectedWords.join(' ')}` : null;
+  const found = selectedWords.length ? search(store, place, selectedWords.join(' ')) : [];
+  const matching = new Set(close(found).map((hit) => hit.id));
+
+  const roleReserve = linesLength(roleLines);
+  const sinceReserve = linesLength(sinceLines);
+  const matchedReserve = matchedLine ? matchedLine.length + 2 : 0;
+  const roleEndReserve = roleEndLine ? roleEndLine.length + 2 : 0;
   let left = maxLength - out[0].length;
-  const tail = (totals.items > 12 ? 1300 : 150) + closingLine.length + 2;
+  let tail = (totals.items > 12 ? 1300 : 150) + closingLine.length + 2 + roleEndReserve + matchedReserve;
   const add = (...lines) => {
     const length = lines.reduce((sum, entry) => sum + entry.length + 1, 0);
     if (length > left) return false;
@@ -199,7 +275,8 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
     const pointerLine = (count) => `${count} MORE RULES NOT SHOWN: find kind="directive" and find kind="instruction"`;
     const pointerReserve = pointerLine(rules.length).length + 2;
     add('', 'RULES (follow these; (+size) is the extra full text beyond the summary, shown below where room allows)');
-    const capacity = Math.max(0, left - tail - pointerReserve - 1);
+    const planned = roleReserve + sinceReserve;
+    const capacity = Math.max(0, left - tail - pointerReserve - 1 - planned);
     let room = Math.min(RULES_LIMIT, capacity);
     let lineRoom = capacity;
     let listed = 0;
@@ -224,6 +301,17 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
     }
   }
 
+  if (roleLines.length) {
+    if (!add(...roleLines)) out.push(...roleLines);
+  }
+  if (roleItem) {
+    opened.push(roleItem);
+    shown.add(roleItem.id);
+  }
+  if (sinceLines.length) {
+    if (!add(...sinceLines)) out.push(...sinceLines);
+  }
+
   // A short match is shown whole, which saves the agent the call to open it.
   let whole = WHOLE_LIMIT;
   const inFull = (item) => {
@@ -236,9 +324,9 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
   };
 
   // `keep` is the room a section must leave for the ones after it, so that long goals cannot push out the matches.
-  const section = (title, items, total, more, entry, keep = 0) => {
+  const section = (title, items, total, more, entry, keep = 0, note = null) => {
     const entries = [];
-    let room = left - tail - 200 - keep;
+    let room = left - tail - 200 - keep - (note ? note.length + 1 : 0);
     for (const item of items) {
       const before = [opened.length, whole];
       const text = entry(item, entries.length);
@@ -252,12 +340,9 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
       shown.add(item.id);
     }
     if (!entries.length) return;
-    add('', typeof title === 'function' ? title(entries.length) : title, ...entries);
+    add('', typeof title === 'function' ? title(entries.length) : title, ...(note ? [note] : []), ...entries);
     if (entries.length < total && more) add(`${total - entries.length} more: ${more}`);
   };
-  const wanted = args.task?.trim() ? words(args.task) : [];
-  const found = wanted.length ? search(store, place, args.task) : [];
-  const matching = new Set(close(found).map((hit) => hit.id));
   const entry = (item) => line(item, dir) + (matching.has(item.id) ? inFull(item) ?? '' : '');
   section('GOALS, in order', open.slice(0, 5), open.length, 'find with kind="goal"', (goal, k) => `${k + 1}. ${entry(goal)}`, 2000);
   const mine = store.all(`SELECT i.* FROM items i WHERE i.owner IS NOT NULL AND ${LISTED} ORDER BY i.updated_at DESC, i.id LIMIT 4`, place.bind)
@@ -270,9 +355,13 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
         hits.slice(0, 8), 0, null, (hit) => {
           const item = byId(store, hit.id);
           const evidence = matchingLine(store, item, hit, args.task) || `\n    ${clip(item.about, 220)}`;
-          return line(item, dir) + (inFull(item) ?? partial(hit, wanted)) + evidence;
-        });
-    } else add('', `MATCHES for your task: ${wanted.length ? 'nothing close' : 'not searched, it has only common words'}`);
+          return line(item, dir) + (inFull(item) ?? partial(hit, selectedWords)) + evidence;
+        }, 0, matchedLine);
+    } else {
+      const message = `MATCHES for your task: ${allWanted.length ? 'nothing close' : 'not searched, it has only common words'}`;
+      if (matchedLine) add('', matchedLine, message);
+      else add('', message);
+    }
   }
   const newestAll = store.all(`SELECT i.* FROM items i WHERE i.state != 'done' AND ${LISTED} ORDER BY i.updated_at DESC, i.id`, place.bind)
     .filter((item) => !shown.has(item.id));
@@ -282,9 +371,9 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
     const fullHeading = 'RULE TEXT (nearest folder first, then newest)';
     let fullRoom = Math.max(0, left - tail - fullHeading.length - 2);
     const blocks = [];
-    const nearest = [...listedRules].sort((a, b) => distance(a, place) - distance(b, place)
+    const nearestRules = [...listedRules].sort((a, b) => distance(a, place) - distance(b, place)
       || b.updated_at.localeCompare(a.updated_at) || b.id - a.id);
-    for (const rule of nearest) {
+    for (const rule of nearestRules) {
       const text = textOf(store, version(store, rule));
       if (text === null || !text.trim() || text.trim() === rule.about) continue;
       const block = `- ${rule.name} (full text)\n    ${text.trim().replaceAll('\n', '\n    ')}`;
@@ -310,6 +399,7 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
     if (!add('', topicsLine)) out.push('', topicsLine);
   }
   if (!add('', closingLine)) out.push('', closingLine);
+  if (roleEndLine && !add('', roleEndLine)) out.push('', roleEndLine);
   return out.join('\n');
 }
 

@@ -137,6 +137,11 @@ const term = (word) => `"${word}"${word.length > 3 ? '*' : ''}`;
 export const countVisible = (store, place, kind = null) =>
   store.get(`SELECT count(*) AS n FROM items i WHERE ${LISTED} AND (:kind IS NULL OR i.kind = :kind)`, { ...place.bind, kind }).n;
 
+export function documentFrequency(store, place, word) {
+  return store.get(`SELECT count(*) AS n FROM search JOIN items i ON i.id = search.rowid
+    WHERE search MATCH :match AND ${VISIBLE}`, { ...place.bind, match: term(word) }).n;
+}
+
 // SQLite's bm25 decides the order. `strength` is the share of the query's meaning an item covers, where a rare word
 // counts more and a word in the name, summary or tags counts double. It only decides what is close enough to show.
 export function search(store, place, query, { kind = null, phrase = false } = {}) {
