@@ -238,8 +238,8 @@ test('start stays under 8,000 characters in an extreme store and says what it le
   assert.match(reply, /MORE RULES NOT SHOWN: find kind="directive" and find kind="instruction"/);
   assert.match(reply, /\d+ more: find with kind="goal"/);
   const [, listed, matches] = /MATCHES for your task, best (\d) of \d+; find shows the rest\n([\s\S]*?)\n\n/.exec(reply);
-  assert.ok(Number(listed) >= 3, 'long rules, goals and personal items must not push out the matches');
-  assert.equal(matches.split('\n').filter((entry) => entry.startsWith('    about')).length, Number(listed));
+  assert.ok(Number(listed) >= 2, 'the best two matching rules and long goals/personal items stay within the budget');
+  assert.equal(matches.split('\n').filter((entry) => /^(?:instruction|note)-topic/.test(entry)).length, Number(listed));
   assert.match(reply, /TOPICS \(181, newest first\)[\s\S]*more: find with query="\/"/);
 });
 

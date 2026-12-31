@@ -15,6 +15,8 @@ node src/cli.js init
 
 Register `node /absolute/path/to/memory_mcp/src/server.js` with each MCP client under the name `memoria-maxima-mcp`. In this document and in error messages, `memory-cli` means `node /absolute/path/to/memory_mcp/src/cli.js`; run `npm link` in the repository to get it as a command.
 
+Remember: every release bumps the version.
+
 ### Encrypted Secrets
 
 Items of the kind `secret` are encrypted with a key taken from the environment variable `MEMORY_KEY`. Without it they cannot be opened or saved, and everything else keeps working. The key can be any long random text. It is best kept in a password store and not in a file.

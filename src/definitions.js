@@ -1,6 +1,16 @@
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
 import { KINDS, LEVELS, STATES } from './database.js';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.0';
+const repoRoot = path.resolve(import.meta.dirname, '..');
+export const COMMIT = (() => {
+  try {
+    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+})();
 
 const string = { type: 'string' };
 const boolean = { type: 'boolean' };

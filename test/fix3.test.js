@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import path from 'node:path';
 import test from 'node:test';
 import { createDatabase, openStore } from '../src/database.js';
-import { VERSION } from '../src/definitions.js';
+import { COMMIT, VERSION } from '../src/definitions.js';
 import { ISSUES } from '../src/log.js';
 import { runTool } from '../src/tools.js';
 import { environment, memory, repository, workspace } from './helpers.js';
@@ -69,7 +69,7 @@ test('start and find given a missing directory with no items say there is no fol
   call('A', 'start');
   call('A', 'write', note('p/one', 'present', 'zebra'));
   const missing = path.join(project, 'missing');
-  assert.equal(call('A', 'start', {}, { dir: missing }), `There is no folder ${missing}`);
+  assert.equal(call('A', 'start', {}, { dir: missing }), `There is no folder ${missing} (Memoria ${VERSION}, ${COMMIT})`);
   assert.equal(call('A', 'find', { query: 'zebra' }, { dir: missing }), `There is no folder ${missing}`);
   assert.equal(call('A', 'find', { query: 'zebra', directory: 'missing' }), `There is no folder ${missing}`);
 });

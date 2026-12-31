@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileS
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { ABOUT_ACCEPTED, ABOUT_LIMIT, fail, KINDS, LEVELS, NAME_LIMIT, RULES } from './database.js';
-import { TOOLS, VERSION } from './definitions.js';
+import { COMMIT, TOOLS, VERSION } from './definitions.js';
 import {
   byId, bytesOf, close, countVisible, distance, documentFrequency, elsewhereMatches, elsewhereNamed, goals, isAbove, isCurrent, links, LISTED, locate, locateToChange, markSeen, nearest,
   physicalDirectory, PLACE, placeGoal, REMOVED, renamedFrom, save, scope, search, seenVersion, textOf, tidyName, unread, version, VISIBLE,
@@ -32,6 +32,7 @@ const LONG_REPLY = 30000;
 const SLOW_MS = 1000;
 // Tickets about this server are items of the folder it lies in, so whoever works on it there finds them.
 const HOME = physicalDirectory(path.dirname(import.meta.dirname), true);
+const VERSION_TAG = ` (Memoria ${VERSION}, ${COMMIT})`;
 
 function editDistance(left, right) {
   const row = Array.from({ length: right.length + 1 }, (_, index) => index);
@@ -215,15 +216,15 @@ function roleSinceLines(store, place, who, item) {
 function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }) {
   const totals = store.get(`SELECT count(*) AS items, count(*) FILTER (WHERE i.kind = 'decision') AS decisions,
     count(i.owner) AS personal, count(*) FILTER (WHERE i.global = 0) AS here FROM items i WHERE ${LISTED}`, place.bind);
-  if (!existsSync(dir) && !store.get('SELECT count(*) AS n FROM items WHERE dir = ?', dir).n) return `There is no folder ${dir}`;
+  if (!existsSync(dir) && !store.get('SELECT count(*) AS n FROM items WHERE dir = ?', dir).n) return `There is no folder ${dir}${VERSION_TAG}`;
   if (!totals.here) lookForMoved(store, dir);
   const rules = store.all(`SELECT i.* FROM items i WHERE i.kind IN ('directive', 'instruction') AND i.state != 'done' AND ${LISTED}
     ORDER BY i.kind, i.id`, place.bind).sort((a, b) => distance(a, place) - distance(b, place));
   const open = goals(store, place).filter((goal) => goal.state !== 'done');
   const number = (value, unit) => (value ? count(value, unit) : `no ${unit}s`);
-  const out = [totals.items
+  const out = [`${totals.items
     ? `${count(totals.items, 'item')} in memory for ${dir}: ${number(rules.length, 'rule')}, ${number(open.length, 'open goal')}, ${number(totals.decisions, 'decision')}, ${totals.personal || 'no'} personal`
-    : `no memory for ${dir}; pass directory if your project is elsewhere`];
+    : `no memory for ${dir}; pass directory if your project is elsewhere`}${VERSION_TAG}`];
   const closingLine = args.task
     ? 'Not listed here does not mean not saved. find covers this folder, its subfolders, its parents and globals; removed items are excluded.'
     : 'Pass task="what you are working on" to see matching items first. find covers this folder, its subfolders, its parents and globals; removed items are excluded.';
@@ -364,7 +365,12 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
     .filter((item) => !shown.has(item.id));
   section('YOUR PERSONAL ITEMS', mine, totals.personal, 'find searches them too', entry, 1500);
   if (args.task?.trim()) {
-    const hits = close(found.filter((hit) => !shown.has(hit.id)));
+    const listedRuleIds = new Set(listedRules.map((rule) => rule.id));
+    const ruleHits = found.filter((hit) => listedRuleIds.has(hit.id)).slice(0, 2);
+    const hits = [
+      ...ruleHits,
+      ...close(found.filter((hit) => !shown.has(hit.id))),
+    ];
     if (hits.length) {
       section((listed) => `MATCHES for your task, best ${listed} of ${hits.length}${hits.length > listed ? '; find shows the rest' : ''}`,
         hits.slice(0, 8), 0, null, (hit) => {

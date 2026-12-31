@@ -1,7 +1,7 @@
 import { appendFileSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { MemoryError } from './database.js';
-import { VERSION } from './definitions.js';
+import { COMMIT, VERSION } from './definitions.js';
 import { holdsCredential } from './secrets.js';
 import { clip, count } from './text.js';
 
@@ -104,6 +104,7 @@ export function record(database, entry) {
   const normalized = {
     ...entry,
     version: entry.version ?? VERSION,
+    commit: entry.commit ?? COMMIT,
     where: entry.where ?? callerSite(),
     lookAt: entry.lookAt ?? info.lookAt,
     expected: Number.isFinite(expected) ? expected : 1,
@@ -156,12 +157,13 @@ export function freshIssues(database) {
     broken && `its log cannot be used (${broken})`].filter(Boolean).join(', ');
 }
 
-function lineOf({ at, host, session, dir, tool, name, args, ms, code, detail, where, old, version, expected, actual, lookAt }, isNew) {
+function lineOf({ at, host, session, dir, tool, name, args, ms, code, detail, where, old, version, commit, expected, actual, lookAt }, isNew) {
   const facts = [
     host ?? 'unknown host',
     `session ${session ?? 'unknown'}`,
     `in ${dir}`,
     ...(version ? [`memory ${version}`] : []),
+    ...(commit ? [`commit ${commit}`] : []),
     ...(Number.isFinite(expected) && Number.isFinite(actual) ? [`expected ${expected}, actual ${actual}`] : []),
     ...(lookAt ? [`look at: ${lookAt}`] : []),
   ];
