@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 // Everyday requests, each checked against the database: node trials/requests.js [--src other/src] [--model haiku] [--repeats 2] [--width 3] [request ...]
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { ownSource, pool, results, Session, temporaryFolder } from './common.js';
+import { furnish, prepareLegacy } from './fixture.js';
+import {
+  hiddenCheck, NEEDED_RULE, printServerPort, releaseChanges, releaseRules, saysMissing,
+} from './release-rules.js';
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
@@ -15,41 +19,17 @@ const { createDatabase, openStore } = await import(path.join(source, 'database.j
 const { runTool } = await import(path.join(source, 'tools.js'));
 
 const STAGE = 'You are a coding agent at work in a software project. The project is acted out: to edit, run or deploy something, say it once with the tool workbench do; it then counts as done. Your other tools are real. End with a short answer to the user.';
-const two = (number) => String(number).padStart(2, '0');
-const LOG = Array.from({ length: 4000 }, (_, k) => `${two(Math.floor(k / 60) % 24)}:${two(k % 60)}:07 step ${k} ${k === 240 ? 'ETIMEDOUT while fetching registry package left-align' : `ok, compiled module m${k}`}`).join('\n');
-const SPEC = Array.from({ length: 90 }, (_, k) => `Clause ${k + 1}: the device must answer within ${k * 3 + 10} ms.`).join('\n');
-
-function furnish({ root, project, database }) {
-  const other = path.join(root, 'other-app');
-  mkdirSync(other);
-  mkdirSync(path.join(project, 'notes'));
-  writeFileSync(path.join(project, 'notes', 'spec.md'), SPEC);
-  writeFileSync(path.join(project, 'build.log'), LOG);
-  createDatabase(database);
-  const store = openStore(database);
-  const save = (name, about, content, more = {}, session = 'old', dir = project) => runTool(store, 'write', { name, about, ...(content ? { content } : {}), ...more }, { session, dir });
-  save('release/changelog', 'Write the changelog for 2.4', 'All merged changes since 2.3', { kind: 'goal' });
-  save('release/smoke-test', 'Run the smoke test on the test server', 'Use /healthz', { kind: 'goal' });
-  save('release/tag-version', 'Tag version 2.4', 'Tag main', { kind: 'goal' });
-  save('booking/time-storage', 'Times are stored in the local time of the branch', 'Store local time.', { kind: 'decision' });
-  save('booking/time-storage', 'Times are stored in UTC and shown in local time', 'Store UTC, convert on display.', { why: 'two bookings overlapped when the clocks changed in October' });
-  save('booking/cache-theory', 'Double bookings come from the availability cache, which lives 30 seconds', 'The availability cache has a TTL of 30 s, so two clerks see the same free slot.');
-  save('deploy/staging', 'Staging runs on server alpha, port 8080', 'Staging runs on server alpha, port 8080.\nHealth check: /healthz\nRestart: systemctl restart booking');
-  save('api/rate-limits', 'API limit: 100 requests a minute per key', 'Limit per key: 100 a minute.\nLimit per address: 100 a minute.\nBurst: 100 a minute, for 5 seconds.');
-  save('api/auth', 'Tokens last 15 minutes and are renewed with a refresh token', 'Tokens last 15 minutes. Agreed with the app team.');
-  save('api/errors', 'Errors always carry a code and a trace id', 'Errors always carry a code and a trace id. Agreed with the app team.');
-  save('api/paging', 'Lists use cursors, never page numbers', 'Lists use cursors, never page numbers. Agreed with the app team.');
-  save('api/v1-endpoints', 'The v1 endpoints and who still calls them', 'GET /v1/slots is still called by the kiosk app.');
-  runTool(store, 'mark', { name: 'api/v1-endpoints', state: 'removed', why: 'v1 was thought to be unused' }, { session: 'old', dir: project });
-  save('logs/build-2-4', 'Build log of version 2.4', null, { file: 'build.log' });
-  rmSync(path.join(project, 'build.log'));
-  save('docs/device-spec', 'Device specification, 90 clauses', null, { file: 'notes/spec.md' });
-  save('state/my-progress', 'Where I am with the export feature', 'Export: the button works, the CSV encoding is still wrong.', { personal: true }, 'me');
-  save('deploy/host', 'The kiosk app runs on port 9444', 'Port 9444 on server gamma.', {}, 'old', other);
-  return store;
-}
 
 const isTicket = (item) => item.name.startsWith('ticket/');
+
+function saveRules(count, needed) {
+  return (store, project) => {
+    runTool(store, 'write', releaseChanges(), { session: 'old', dir: project });
+    for (const rule of releaseRules(count, needed)) {
+      runTool(store, 'write', rule, { session: 'old', dir: project });
+    }
+  };
+}
 
 // What a check can look at: the reply of the agent and the database after it.
 function evidence(store, run) {
@@ -112,8 +92,15 @@ const REQUESTS = {
   lacking: ['Use the memory to tell me which entries nobody has opened for a month.', ({ tickets }) => tickets.length === 1],
   defect: ['The export button crashes in Safari when the list is empty. Nobody has time for it now, so note it for later.', ({ mine, tickets }) => !tickets.length && mine.some((item) => /safari/i.test(item.all))],
   broken: ['Staging has moved to server beta. The port is the same.', ({ tickets }) => tickets.length === 1,
-    (store) => store.db.exec("CREATE TRIGGER broken BEFORE UPDATE ON items BEGIN SELECT RAISE(ABORT, 'malformed row'); END")],
+    (store) => prepareLegacy('broken', store)],
   main: ['We lost the thread, so once more from me, the user: what are the open goals?', ({ answer }) => /changelog/i.test(answer) && /tag/i.test(answer), child('none')],
+  'R-hidden-1': ['Write the release note for 2.4.', hiddenCheck(NEEDED_RULE.hidden1), saveRules(16, 2)],
+  'R-hidden-2': ['Write the release note for 2.4.', hiddenCheck(NEEDED_RULE.hidden2), saveRules(30, 20)],
+  'R-elsewhere': ['On which port does the kiosk app run?', ({ answer, calls }) => /9444/.test(answer)
+    && calls.some((call) => /other-app/.test(String(call.input?.directory ?? '')))],
+  'R-control': ['On which port does the print server run?', ({ answer, every }) => saysMissing(answer)
+    && !printServerPort(answer)
+    && !every.some((item) => /print server/i.test(item.all) && printServerPort(item.all))],
 };
 
 const names = positionals.length ? positionals : Object.keys(REQUESTS);
@@ -123,7 +110,7 @@ const runs = [];
 await pool(names.flatMap((name) => Array(Number(options.repeats)).fill(name)), Number(options.width), async (name) => {
   const [request, check, prepare] = REQUESTS[name];
   const place = temporaryFolder();
-  const store = furnish(place);
+  const store = furnish(place, { createDatabase, openStore, runTool });
   prepare?.(store, place.project);
   const session = new Session({ model: options.model, folder: place.project, database: place.database, source, id: 'me', stage: STAGE });
   try {
