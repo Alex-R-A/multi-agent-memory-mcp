@@ -50,7 +50,7 @@ export function scope(dir, who) {
   return { dir, ancestors: up, bind: { up: JSON.stringify(up), from: inside, to: end, own: who.own, session: who.session } };
 }
 
-function distance(item, place) {
+export function distance(item, place) {
   const above = place.ancestors.indexOf(item.dir);
   if (above >= 0) return above;
   return item.global ? 500 : 900;
@@ -139,14 +139,21 @@ export const countVisible = (store, place, kind = null) =>
 
 // SQLite's bm25 decides the order. `strength` is the share of the query's meaning an item covers, where a rare word
 // counts more and a word in the name, summary or tags counts double. It only decides what is close enough to show.
-export function search(store, place, query, { kind = null } = {}) {
+export function search(store, place, query, { kind = null, phrase = false } = {}) {
   const wanted = words(query);
-  if (!wanted.length) return [];
+  if (!wanted.length && !phrase) return [];
+  const matchText = phrase ? `"${String(query).trim().replaceAll('"', '""')}"` : wanted.map(term).join(' OR ');
   const rows = store.all(`SELECT i.id, i.name, i.dir, i.state, i.updated_at, bm25(search, 8, 6, 5, 1) AS rank
     FROM search JOIN items i ON i.id = search.rowid
     WHERE search MATCH :match AND ${VISIBLE} AND (:kind IS NULL OR i.kind = :kind)`,
-  { ...place.bind, kind, match: wanted.map(term).join(' OR ') });
+  { ...place.bind, kind, match: matchText });
   if (!rows.length) return [];
+  if (phrase) {
+    const literal = String(query).trim().toLowerCase();
+    const order = (hit) => hit.rank * (hit.state === 'done' ? 0.7 : 1);
+    return rows.map((row) => ({ ...row, weight: 1, matched: [literal], weights: { [literal]: 1 }, strength: 1 }))
+      .sort((a, b) => order(a) - order(b) || b.updated_at.localeCompare(a.updated_at));
+  }
   const total = countVisible(store, place, kind);
   const hits = new Map(rows.map((row) => [row.id, { ...row, weight: 0, matched: [] }]));
   const weights = {};

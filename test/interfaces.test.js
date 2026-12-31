@@ -29,7 +29,7 @@ test('the server lists eight tools, explains itself and answers in plain text', 
   assert.deepEqual(result.tools.map((tool) => tool.name), ['start', 'find', 'read', 'write', 'edit', 'mark', 'children', 'feedback']);
   assert.deepEqual(result.tools.map((tool) => tool.inputSchema), Object.values(TOOLS).map((tool) => tool.input));
   assert.ok(JSON.stringify(result.tools).length < 9500, 'the definitions every session loads stay small');
-  assert.equal(await call('write', { name: 'a/b', about: 'x', content: 'y' }), 'Saved a/b v1 (shared)');
+  assert.equal(await call('write', { name: 'a/b', about: 'x', content: 'y' }), `Saved a/b v1 (shared) in ${space.project}`);
   assert.match(await call('start'), new RegExp(`^1 item in memory for ${space.project}:`));
   assert.match(await call('write', { nam: 'a/b' }), /^!INVALID_ARGUMENT: write has no argument nam\./);
   assert.match(await call('read', { name: 'a/zzz' }), /^!NOT_FOUND/);
@@ -163,6 +163,6 @@ test('the hook prints what start returns and works after child agents were used'
   run(space, ['children', '--session', 'S', '--args', '{"level":"none"}']);
   const { stdout, status } = run(space, ['hook'], { input: JSON.stringify({ session_id: 'S', cwd: space.project, source: 'compact', hook_event_name: 'SessionStart' }) });
   assert.equal(status, 0);
-  assert.match(stdout, /just compacted[\s\S]*RULES \(follow these\)\n- r\/x \[instruction, saved just now by you\]: No library\./);
+  assert.match(stdout, /just compacted[\s\S]*RULES \(follow these;[\s\S]*- r\/x \[instruction, saved just now by you\]: no library \(\+1c\)[\s\S]*RULE TEXT[\s\S]*No library\./);
   assert.ok(stdout.length < 10000, 'Claude Code cuts longer hook output');
 });

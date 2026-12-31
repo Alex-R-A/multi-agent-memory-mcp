@@ -69,7 +69,7 @@ test('an upgrade keeps every version, date and access rule, and the old file', a
   const store = openStore(space.database);
   t.after(() => store.close());
   const call = (session, tool, args) => { try { return runTool(store, tool, args, { session, dir: space.project }); } catch (error) { return `!${error.code}: ${error.message}`; } };
-  assert.match(call(B, 'start', {}), /RULES \(follow these\)\n- prime-directives\/no-library \[directive, saved \d+d ago\]: No Library!\n    Second\./);
+  assert.match(call(B, 'start', {}), /RULES \(follow these;[\s\S]*- prime-directives\/no-library \[directive, saved \d+d ago\]: No Library![\s\S]*prime-directives\/no-library \(full text\)\n    Second\./);
   assert.match(call(B, 'read', { name: 'prime-directives/no-library', version: 1 }), /First\./);
   assert.match(call(B, 'read', { name: 'project/heading-body-line' }), /Body line/);
   const copied = store.get("SELECT b.data FROM items i JOIN versions v ON v.item = i.id JOIN bodies b ON b.id = v.body WHERE i.name = 'project/heading-body-line-2'").data;

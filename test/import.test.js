@@ -26,7 +26,7 @@ test('built-in notes arrive with their summary, age and links, and a second run 
   const { call, ...space } = memory(t);
   const folder = claudeHome(space);
   assert.match(cli(space, ['import', 'claude', '--dry-run']).stdout, new RegExp(`${space.project}: 3 notes\n3 notes in 1 project\\. Nothing was saved`));
-  assert.match(call('A', 'start'), /^0 items/);
+  assert.match(call('A', 'start'), /^no memory for .*; pass directory if your project is elsewhere/);
   assert.match(cli(space, ['import', 'claude']).stdout, /3 added, 0 updated, 0 unchanged/);
   const note = call('A', 'read', { name: 'feedback/no-lib' });
   assert.match(note, /Use "plain" dates[\s\S]*See \[\[project\/clock\]\] and \[\[unknown\]\]\.[\s\S]*Mentions:\n {2}project\/clock/);

@@ -60,7 +60,7 @@ const PROVOKE = {
   },
   'no-start': ({ call }) => call('NEW', 'find', { query: 'zebra' }),
   'rules-cut': ({ call }) => {
-    for (let k = 0; k < 12; k++) call('A', 'write', { name: `rule/${k}`, about: `Rule ${k} ${'x'.repeat(250)}`, content: 'y'.repeat(700), kind: 'instruction' });
+    for (let k = 0; k < 30; k++) call('A', 'write', { name: `rule/${k}`, about: `Rule ${k} ${'x'.repeat(250)}`, content: 'y'.repeat(700), kind: 'instruction' });
     call('A', 'start');
   },
   collision: ({ call }) => {
@@ -178,7 +178,7 @@ test('a ticket reaches the folder of this server from any project, and the same 
   assert.match(call('A', 'feedback', ticket), /^Filed as ticket\/read-cuts-long-lines\./, 'also from an agent that is refused for want of a key');
   assert.match(call('A', 'feedback', ticket), /^Already filed/);
   assert.match(call('B', 'feedback', { ...ticket, details: 'It cut mine too.' }, { dir: other }), /^Added to the ticket/);
-  assert.match(call('B', 'find', { query: 'ticket/' }, { dir: other }), /Nothing/, 'it does not clutter the project it came from');
+  assert.match(call('B', 'find', { query: 'ticket/' }, { dir: other }), /1 item\nticket\/read-cuts-long-lines {2}\(open\)/, 'tickets are visible from any project');
   const read = () => call('M', 'read', { name: 'ticket/read-cuts-long-lines' }, { dir: repository });
   const text = read();
   for (const part of ['Bug: read cuts long lines', 'expected the whole line', `Filed from ${project} by session A, claude-code 2`, 'It cut mine too', `Filed from ${other}`]) assert.ok(text.includes(part), part);
