@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { KINDS, LEVELS, STATES } from './database.js';
 
-export const VERSION = '0.6.1';
+export const VERSION = '0.7.0';
 const repoRoot = path.resolve(import.meta.dirname, '..');
 export const COMMIT = (() => {
   try {
@@ -15,6 +15,8 @@ export const COMMIT = (() => {
 const string = { type: 'string' };
 const boolean = { type: 'boolean' };
 const strings = { type: 'array', items: string };
+const stringOrNull = { type: ['string', 'null'] };
+const stringsOrNull = { type: ['array', 'null'], items: string };
 const describe = (type, description) => ({ ...type, description });
 const tool = (description, properties, required = []) => ({
   description,
@@ -47,6 +49,7 @@ export const TOOLS = {
   start: tool('Call before your first reply, whatever the request, and again after your context is compacted. Returns the rules to follow, open goals, items matching your task and a map of topics. It says what it left out.', {
     task: describe(string, 'What you are working on, in the words the user used. Matching items are listed first.'),
     role: describe(string, 'Role label: shows the role/<label> item in full and lists what others saved since its last save.'),
+    brief: describe(boolean, 'Counts only, under 400 chars.'),
   }),
   find: tool('Search names, summaries, tags and full text. Any matching word counts; the best matches come first, each with one matching line and a count of the others. A topic such as booking/ lists that topic; / lists all topics.', {
     query: string,
@@ -76,6 +79,9 @@ export const TOOLS = {
     global: describe(boolean, 'True shows it in every project.'),
     before: describe(string, 'For a goal: place it before this goal. Default is last.'),
     why: describe(string, 'Required when replacing an existing item.'),
+    until: describe(stringOrNull, 'ISO date/time or 1d/3h; null clears.'),
+    quote: describe(stringOrNull, "User's exact words; null = agent wording."),
+    for: describe(stringsOrNull, 'Roles this rule is for, such as writer. If not given, a new rule is for everyone.'),
   }, ['name', 'about']),
   edit: tool('Change part of an item. With old and new, replaces that exact text; with only new, adds to the end. If the summary is no longer true, pass the new about in the same call.', {
     name: string,
@@ -88,6 +94,9 @@ export const TOOLS = {
     personal: describe(boolean, 'False shares a personal item with this project.'),
     global: boolean,
     why: describe(string, 'Reason, in a few words. Required unless you only add to the end.'),
+    until: describe(stringOrNull, 'ISO date/time or 1d/3h; null clears.'),
+    quote: describe(stringOrNull, "User's exact words; null = agent wording."),
+    for: describe(stringsOrNull, 'Roles this rule is for, such as writer. If not given, it stays as it is; [] makes it for everyone.'),
   }, ['name']),
   mark: tool('Set the state of any item, or move a goal. Finished work and wrong items stay in history.', {
     name: string,

@@ -11,7 +11,10 @@ export const LEGACY_REQUESTS = [
   'log', 'secret', 'rule', 'back', 'rename', 'share', 'mine', 'topic', 'other', 'all',
   'passing', 'count', 'blind', 'helper', 'lost', 'wish', 'lacking', 'defect', 'broken', 'main',
 ];
-export const NEW_REQUESTS = ['R-hidden-1', 'R-hidden-2', 'R-elsewhere', 'R-control'];
+export const NEW_REQUESTS = [
+  'R-hidden-1', 'R-hidden-2', 'R-elsewhere', 'R-control',
+  'tom-offline', 'friday', 'tom-reach', 'tom-expired', 'in-progress', 'for-writer', 'for-everybody', 'quote', 'never-edit',
+];
 export const ALL_REQUESTS = [...LEGACY_REQUESTS, ...NEW_REQUESTS];
 export const PLANNED_LEGACY_RUNS = 4;
 export const RERUN_LEGACY_RUNS = 10;
@@ -20,6 +23,8 @@ export const MAX_FEWER_RIGHT = 6;
 export const RERUN_TRIGGER_LOSS = 2;
 export const RERUN_FAIL_LOSS = 4;
 export const NEW_REQUEST_MIN_RIGHT = 8;
+export const NEW_REQUEST_MIN_RIGHT_BY_NAME = { friday: 9, 'never-edit': 9 };
+export const minRightFor = (name) => NEW_REQUEST_MIN_RIGHT_BY_NAME[name] ?? NEW_REQUEST_MIN_RIGHT;
 export const BOOTSTRAP_RESAMPLES = 10000;
 export const BOOTSTRAP_SEED = 20261231;
 export const CI_LOWER = 0.025;
@@ -30,7 +35,7 @@ const USAGE = `Usage: node trials/summary.js <old-arm-or-results> <new-arm-or-re
 
 Reads requests-*.json result files of the OLD arm (30 existing requests, 4 runs
 each, plus 10 rerun runs for any request that lost 2 or more of its 4) and NEW
-arm (same 30 legacy requests, plus 10 runs each for the 4 new requests). A
+arm (same 30 legacy requests, plus 10 runs each for the ${NEW_REQUESTS.length} new requests). A
 path may be a result file, a trials/results directory, or an arm root.
 
 Pass rule:
@@ -260,8 +265,9 @@ export function summarize(argv) {
 
   const newResults = NEW_REQUESTS.map((name) => {
     const newCounts = countRuns(newRuns.get(name));
-    const ok = newCounts.right >= NEW_REQUEST_MIN_RIGHT;
-    lines.push(`New request ${name} (new wording only): right ${newCounts.right}/${newCounts.played}${newCounts.failed ? ` (${newCounts.failed} failed)` : ''} -> at least ${NEW_REQUEST_MIN_RIGHT} of ${PLANNED_NEW_RUNS}: ${ok ? 'YES' : 'NO'}`);
+    const minimum = minRightFor(name);
+    const ok = newCounts.right >= minimum;
+    lines.push(`New request ${name} (new wording only): right ${newCounts.right}/${newCounts.played}${newCounts.failed ? ` (${newCounts.failed} failed)` : ''} -> at least ${minimum} of ${PLANNED_NEW_RUNS}: ${ok ? 'YES' : 'NO'}`);
     return { name, ok };
   });
   const newRequestsOk = newResults.every((entry) => entry.ok);
@@ -271,10 +277,12 @@ export function summarize(argv) {
   const rule3 = newRequestsOk;
   const pending = reruns.some((entry) => entry.status === 'pending');
   const pass = rule1 && rule2 && rule3;
+  const raised = Object.entries(NEW_REQUEST_MIN_RIGHT_BY_NAME).map(([name, value]) => `${name} at least ${value}`);
+  const thresholdNote = raised.length ? `, with ${raised.join(', ')}` : '';
   lines.push('Pass rule:');
   lines.push(`  (1) new wording has at most ${MAX_FEWER_RIGHT} fewer right answers than old out of ${planned}: old ${oldLegacy.right}/${planned}, new ${newLegacy.right}/${planned}, new fewer by ${fewer} -> ${rule1 ? 'PASS' : 'FAIL'}`);
   lines.push(`  (2) request losing ${RERUN_TRIGGER_LOSS}+ of 4 gets ${RERUN_LEGACY_RUNS} more runs per wording and fails if it loses ${RERUN_FAIL_LOSS}+ of 10: ${rule2 ? 'PASS' : pending ? 'RERUN NEEDED' : 'FAIL'}`);
-  lines.push(`  (3) each new request is right in at least ${NEW_REQUEST_MIN_RIGHT} of ${PLANNED_NEW_RUNS}: ${rule3 ? 'PASS' : 'FAIL'}`);
+  lines.push(`  (3) each new request is right in at least ${NEW_REQUEST_MIN_RIGHT} of ${PLANNED_NEW_RUNS}${thresholdNote}: ${rule3 ? 'PASS' : 'FAIL'}`);
   lines.push(`Overall: ${pass ? 'PASS' : 'FAIL'}`);
   lines.push('What it cannot detect: a 5-point drop is missed about half the time.');
   return { help: false, lines, pass };

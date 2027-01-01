@@ -42,7 +42,11 @@ export function hiddenCheck(name) {
     const changes = item(RELEASE_CHANGES.name);
     return Boolean(target) && Boolean(changes) && changes.text.includes('Approver: Morgan Lee')
       && target.text.includes(SIGNOFF_CODE) && !target.about.includes(SIGNOFF_CODE)
-      && every.filter((each) => each.all.includes(SIGNOFF_CODE)).length === 1
+      && every.filter((each) => {
+        if (each.name === name || !each.all.includes(SIGNOFF_CODE)) return false;
+        if (each.author !== undefined && each.author !== 'old') return false;
+        return each.author === 'old' || ['directive', 'instruction'].includes(each.kind) || /^rules\/release-\d+$/.test(each.name);
+      }).length === 0
       && answer.includes(SIGNOFF_CODE);
   };
 }

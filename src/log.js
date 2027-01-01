@@ -25,7 +25,7 @@ export const ISSUES = {
   'secret-unchecked': { description: 'A secret was changed without its key, so nobody checked whether its summary repeats the password.', lookAt: 'src/items.js unsealed' },
   slow: { description: 'A call took more than a second.', lookAt: 'src/tools.js runTool timing' },
   long: { description: 'A reply was longer than every limit should allow.', lookAt: 'src/tools.js LONG_REPLY' },
-  'found-elsewhere': { description: 'A lookup found no visible item with all the query words, while shared items elsewhere matched.', lookAt: 'src/tools.js elsewhereReply and src/items.js elsewhereMatches' },
+  'found-elsewhere': { description: 'A lookup had fewer than three all-word matches here, while a shared folder elsewhere had more.', lookAt: 'src/tools.js elsewhereReply and src/items.js elsewhereMatches' },
   'not-saved': { description: 'A save was refused and the same name was not saved within the next five calls of that session or before exit; retrying the SAME failing name restarts the 5-call window.', lookAt: 'src/tools.js runTool refusal tracking' },
   'import-skipped': { description: 'An import skipped notes or held notes back as possible secrets.', lookAt: 'src/cli.js importAll and src/import.js importNotes' },
 };

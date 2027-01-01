@@ -174,10 +174,10 @@ test('a batch that fails while saving moves nothing', (t) => {
   assert.deepEqual(snapshot(store, 'rules/two'), beforeTwo);
 });
 
-test('version 0.6.1 is recorded in package, definitions and the architecture doc, and move is documented', () => {
-  assert.equal(VERSION, '0.6.1');
-  assert.equal(JSON.parse(readFileSync(path.join(repository, 'package.json'), 'utf8')).version, '0.6.1');
-  assert.match(readFileSync(path.join(repository, 'package-lock.json'), 'utf8'), /"version": "0\.6\.1"/);
-  assert.match(readFileSync(path.join(repository, 'docs', 'Memory MCP Implemented Architecture.md'), 'utf8'), /version 0\.6\.1/);
+test('version 0.7.0 is recorded in package, definitions and the architecture doc, and move is documented', () => {
+  assert.equal(VERSION, '0.7.0');
+  assert.equal(JSON.parse(readFileSync(path.join(repository, 'package.json'), 'utf8')).version, '0.7.0');
+  assert.match(readFileSync(path.join(repository, 'package-lock.json'), 'utf8'), /"version": "0\.7\.0"/);
+  assert.match(readFileSync(path.join(repository, 'docs', 'Memory MCP Implemented Architecture.md'), 'utf8'), /version 0\.7\.0/);
   assert.match(readFileSync(path.join(repository, 'docs', 'Memory MCP Usage.md'), 'utf8'), /move NAME\.\.\. --to DIR/);
 });

@@ -95,3 +95,129 @@ test('a failed upgrade changes nothing', async (t) => {
   db.close();
   assert.equal(readdirSync(path.dirname(space.database)).filter((name) => name.includes('before-v3')).length, 1);
 });
+
+// Builds a database exactly as version 0.6.1 (schema v3) stored it, before until, for_roles and quote existed.
+function v3Database(space) {
+  const db = new DatabaseSync(space.database);
+  db.exec(`CREATE TABLE items (
+      id INTEGER PRIMARY KEY,
+      dir TEXT NOT NULL,
+      name TEXT NOT NULL COLLATE NOCASE,
+      owner TEXT,
+      global INTEGER NOT NULL DEFAULT 0 CHECK (global IN (0, 1)),
+      kind TEXT NOT NULL CHECK (kind IN ('note', 'decision', 'goal', 'directive', 'instruction', 'file', 'secret')),
+      state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'working', 'done', 'doubtful', 'removed')),
+      about TEXT NOT NULL,
+      tags TEXT NOT NULL DEFAULT '[]',
+      version INTEGER NOT NULL,
+      size INTEGER NOT NULL,
+      position REAL,
+      source TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      author TEXT NOT NULL,
+      CHECK (owner IS NULL OR global = 0)
+    ) STRICT;
+    CREATE UNIQUE INDEX items_place ON items(dir, name, ifnull(owner, '')) WHERE state != 'removed';
+    CREATE INDEX items_name ON items(name);
+    CREATE INDEX items_global ON items(id) WHERE global = 1;
+    CREATE INDEX items_removed ON items(dir) WHERE state = 'removed';
+    CREATE TABLE bodies (id INTEGER PRIMARY KEY, data BLOB NOT NULL) STRICT;
+    CREATE TABLE versions (
+      item INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      version INTEGER NOT NULL,
+      body INTEGER NOT NULL REFERENCES bodies(id),
+      format TEXT NOT NULL CHECK (format IN ('text', 'binary', 'sealed')),
+      about TEXT NOT NULL,
+      state TEXT NOT NULL,
+      owner TEXT,
+      why TEXT,
+      author TEXT NOT NULL,
+      at TEXT NOT NULL,
+      call TEXT,
+      PRIMARY KEY (item, version)
+    ) STRICT;
+    CREATE TABLE aliases (
+      name TEXT NOT NULL COLLATE NOCASE,
+      item INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      PRIMARY KEY (name, item)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE seen (
+      who TEXT NOT NULL,
+      item INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      version INTEGER NOT NULL,
+      day INTEGER NOT NULL,
+      PRIMARY KEY (who, item)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX seen_day ON seen(day);
+    CREATE TABLE child_keys (
+      session TEXT NOT NULL,
+      key TEXT NOT NULL,
+      level TEXT NOT NULL CHECK (level IN ('none', 'shared', 'full')),
+      PRIMARY KEY (session, key)
+    ) STRICT, WITHOUT ROWID;
+    CREATE VIRTUAL TABLE search USING fts5(
+      name, about, tags, body, content='', contentless_delete=1, tokenize='porter unicode61'
+    );
+    PRAGMA application_id = ${0x4d4d4350}; PRAGMA user_version = 3;`);
+  const insertItem = db.prepare(`INSERT INTO items (dir, name, owner, global, kind, state, about, tags, version, size, position, source, created_at, updated_at, author)
+    VALUES (?, ?, NULL, 0, ?, 'open', ?, ?, ?, ?, NULL, NULL, ?, ?, ?)`);
+  const insertBody = db.prepare('INSERT INTO bodies (data) VALUES (?)');
+  const insertVersion = db.prepare(`INSERT INTO versions (item, version, body, format, about, state, owner, why, author, at, call)
+    VALUES (?, ?, ?, 'text', ?, 'open', NULL, ?, ?, ?, NULL)`);
+  const one = String(insertItem.run(space.project, 'note/v3', 'note', 'Version three note', '["old"]', 1, 11, '2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z', A).lastInsertRowid);
+  const b1 = String(insertBody.run(Buffer.from('v3 body one', 'utf8')).lastInsertRowid);
+  insertVersion.run(one, 1, b1, 'Version three note', null, A, '2026-12-02T00:00:00.000Z');
+  const two = String(insertItem.run(space.project, 'rules/v3', 'directive', 'Rule from v3', '["r"]', 2, 15, '2026-12-03T00:00:00.000Z', '2026-12-04T00:00:00.000Z', A).lastInsertRowid);
+  const b2 = String(insertBody.run(Buffer.from('old rule body', 'utf8')).lastInsertRowid);
+  const b3 = String(insertBody.run(Buffer.from('new rule body', 'utf8')).lastInsertRowid);
+  insertVersion.run(two, 1, b2, 'Rule from v3', 'first', A, '2026-12-03T00:00:00.000Z');
+  insertVersion.run(two, 2, b3, 'Rule from v3', 'second', A, '2026-12-04T00:00:00.000Z');
+  db.prepare('INSERT INTO aliases (name, item) VALUES (?, ?)').run('note/old-name', one);
+  db.prepare('INSERT INTO seen (who, item, version, day) VALUES (?, ?, ?, ?)').run(A, one, 1, 20000);
+  db.prepare('INSERT INTO seen (who, item, version, day) VALUES (?, ?, ?, ?)').run(A, two, 2, 20000);
+  db.prepare('INSERT INTO child_keys (session, key, level) VALUES (?, ?, ?)').run('S', 'k', 'shared');
+  const insertSearch = db.prepare('INSERT INTO search (rowid, name, about, tags, body) VALUES (?, ?, ?, ?, ?)');
+  insertSearch.run(Number(one), 'note/v3', 'Version three note', 'old', 'v3 body one');
+  insertSearch.run(Number(two), 'rules/v3', 'Rule from v3', 'r', 'new rule body');
+  db.close();
+}
+
+test('a version 3 upgrade keeps every row and version and old items read the same', async (t) => {
+  const space = workspace(t);
+  v3Database(space);
+  assert.throws(() => openStore(space.database), { code: 'SCHEMA_INCOMPATIBLE', message: /memory-cli migrate/ });
+  const before = (() => {
+    const db = new DatabaseSync(space.database, { readOnly: true });
+    const count = (table) => db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
+    const counts = { items: count('items'), versions: count('versions'), bodies: count('bodies'), aliases: count('aliases'), seen: count('seen'), child_keys: count('child_keys'), search: count('search') };
+    db.close();
+    return counts;
+  })();
+  const result = await migrateDatabase(space.database);
+  assert.equal(result.migrated, true);
+  assert.equal(result.items, 2);
+  assert.equal(result.versions, 3);
+  assert.equal(result.bodies, 3);
+  assert.equal(result.aliases, 1);
+  assert.equal(result.seen, 2);
+  assert.equal(result.child_keys, 1);
+  assert.equal(readdirSync(path.dirname(space.database)).filter((name) => name.includes('before-v4')).length, 1);
+  const db = new DatabaseSync(space.database, { readOnly: true });
+  const count = (table) => db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
+  assert.deepEqual({ items: count('items'), versions: count('versions'), bodies: count('bodies'), aliases: count('aliases'), seen: count('seen'), child_keys: count('child_keys'), search: count('search') }, before);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 4);
+  assert.equal(db.prepare("SELECT until FROM items WHERE name = 'note/v3'").get().until, null);
+  assert.equal(db.prepare("SELECT for_roles FROM items WHERE name = 'rules/v3'").get().for_roles, null);
+  assert.equal(db.prepare("SELECT quote FROM versions WHERE item = 1 AND version = 1").get().quote, null);
+  db.close();
+  const store = openStore(space.database);
+  t.after(() => store.close());
+  const call = (tool, args) => runTool(store, tool, args, { session: B, dir: space.project });
+  const read = call('read', { name: 'note/v3' });
+  assert.match(read, /Version three note[\s\S]*v3 body one/);
+  assert.match(call('read', { name: 'rules/v3', version: 1 }), /old rule body/);
+  assert.match(call('read', { name: 'rules/v3', version: 2 }), /new rule body/);
+  assert.equal(store.get("SELECT count(*) AS n FROM versions WHERE item = 2").n, 2);
+  assert.deepEqual(await migrateDatabase(space.database), { filename: space.database, migrated: false });
+});

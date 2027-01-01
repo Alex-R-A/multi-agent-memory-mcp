@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Run plan for the Memoria wording trial v5: about 280 sessions.
-// 30 existing requests x 4 runs x 2 arms (240) + 4 new requests x 10 runs on new only (40).
+// Run plan for the Memoria wording trial v5: about 370 sessions.
+// 30 existing requests x 4 runs x 2 arms (240) + 13 new requests x 10 runs on new only (130).
 // Any existing request losing 2+ of its 4 runs gets 10 more runs per wording.
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
@@ -15,10 +15,10 @@ const LEGACY_SESSIONS = LEGACY_REQUESTS.length * LEGACY_ROUNDS * 2;
 const NEW_SESSIONS = NEW_REQUESTS.length * NEW_ROUNDS;
 const USAGE = `Usage: node trials/wording-trial.mjs --old <old-arm> --new <new-arm> [options]
 
-Runs the wording trial plan (about 280 sessions before any rerun, width 3):
-  - 30 existing requests x 4 runs x 2 arms = ${LEGACY_SESSIONS} sessions, arms alternated by round
+Runs the wording trial plan (about ${LEGACY_SESSIONS + NEW_SESSIONS} sessions before any rerun, width 3):
+  - ${LEGACY_REQUESTS.length} existing requests x ${LEGACY_ROUNDS} runs x 2 arms = ${LEGACY_SESSIONS} sessions, arms alternated by round
   - conditional rerun: any request losing 2 or more of its 4 runs gets 10 more runs per wording
-  - 4 new requests x 10 runs on the NEW wording only = ${NEW_SESSIONS} sessions
+  - ${NEW_REQUESTS.length} new requests x ${NEW_ROUNDS} runs on the NEW wording only = ${NEW_SESSIONS} sessions
   - summary at the end
 
 Each arm is a real directory copy (no symlinks) with real node_modules, src
@@ -57,7 +57,7 @@ function validateArm(input, side) {
     throw new Error(`${side} arm node_modules must be a copied directory: ${resolved}`);
   }
   const requests = readFileSync(path.join(resolved, 'trials', 'requests.js'), 'utf8');
-  if (!requests.includes("'R-hidden-1'")) throw new Error(`${side} arm trials/requests.js does not include the four new requests`);
+  if (!NEW_REQUESTS.every((name) => requests.includes(`'${name}'`))) throw new Error(`${side} arm trials/requests.js does not include the ${NEW_REQUESTS.length} new requests`);
   return resolved;
 }
 
@@ -134,7 +134,7 @@ function main() {
   const dryRun = values['dry-run'];
   let failed = 0;
 
-  process.stdout.write(`Wording trial plan: 30 existing requests x ${LEGACY_ROUNDS} runs x 2 arms = ${LEGACY_SESSIONS} sessions, arms alternated by round; conditional rerun: any request losing 2 or more of its 4 runs gets ${RERUN_ROUNDS} more runs per wording; 4 new requests x ${NEW_ROUNDS} runs on the new wording only = ${NEW_SESSIONS} sessions; base total ${LEGACY_SESSIONS + NEW_SESSIONS} sessions; --repeats 1; width ${width}.\n`);
+  process.stdout.write(`Wording trial plan: ${LEGACY_REQUESTS.length} existing requests x ${LEGACY_ROUNDS} runs x 2 arms = ${LEGACY_SESSIONS} sessions, arms alternated by round; conditional rerun: any request losing 2 or more of its 4 runs gets ${RERUN_ROUNDS} more runs per wording; ${NEW_REQUESTS.length} new requests x ${NEW_ROUNDS} runs on the new wording only = ${NEW_SESSIONS} sessions; base total ${LEGACY_SESSIONS + NEW_SESSIONS} sessions; --repeats 1; width ${width}.\n`);
   process.stdout.write(`Old arm: ${oldDir}\nNew arm: ${newDir}\n`);
 
   for (let round = 1; round <= LEGACY_ROUNDS; round += 1) {

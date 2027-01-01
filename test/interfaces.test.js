@@ -28,7 +28,8 @@ test('the server lists eight tools, explains itself and answers in plain text', 
   const { result } = await request('tools/list', {});
   assert.deepEqual(result.tools.map((tool) => tool.name), ['start', 'find', 'read', 'write', 'edit', 'mark', 'children', 'feedback']);
   assert.deepEqual(result.tools.map((tool) => tool.inputSchema), Object.values(TOOLS).map((tool) => tool.input));
-  assert.ok(JSON.stringify(result.tools).length < 9500, 'the definitions every session loads stay small');
+  // raised for 0.7.0's until, quote, for and brief; shortening existing texts needs an A/B trial instead
+  assert.ok(JSON.stringify(result.tools).length < 10500, 'the definitions every session loads stay small');
   assert.equal(await call('write', { name: 'a/b', about: 'x', content: 'y' }), `Saved a/b v1 (shared) in ${space.project}`);
   assert.match(await call('start'), new RegExp(`^1 item in memory for ${space.project}:`));
   assert.match(await call('write', { nam: 'a/b' }), /^!INVALID_ARGUMENT: write has no argument nam\./);

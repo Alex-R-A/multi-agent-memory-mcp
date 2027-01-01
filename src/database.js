@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 const APPLICATION_ID = 0x4d4d4350;
 const SQLITE_BUSY = 5;
 const SQLITE_LOCKED = 6;
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 export const KINDS = ['note', 'decision', 'goal', 'directive', 'instruction', 'file', 'secret'];
 export const RULES = ['directive', 'instruction'];
 export const STATES = ['open', 'working', 'done', 'doubtful', 'removed'];
@@ -31,6 +31,8 @@ export const SCHEMA = `
     state TEXT NOT NULL DEFAULT 'open' CHECK (state IN (${list(STATES)})),
     about TEXT NOT NULL,
     tags TEXT NOT NULL DEFAULT '[]',
+    until TEXT,
+    for_roles TEXT,
     version INTEGER NOT NULL,
     size INTEGER NOT NULL,
     position REAL,
@@ -44,6 +46,7 @@ export const SCHEMA = `
   CREATE INDEX items_name ON items(name);
   CREATE INDEX items_global ON items(id) WHERE global = 1;
   CREATE INDEX items_removed ON items(dir) WHERE state = 'removed';
+  CREATE INDEX items_until ON items(until) WHERE until IS NOT NULL;
   CREATE TABLE bodies (id INTEGER PRIMARY KEY, data BLOB NOT NULL) STRICT;
   CREATE TABLE versions (
     item INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -57,6 +60,7 @@ export const SCHEMA = `
     author TEXT NOT NULL,
     at TEXT NOT NULL,
     call TEXT,
+    quote TEXT,
     PRIMARY KEY (item, version)
   ) STRICT;
   CREATE TABLE aliases (

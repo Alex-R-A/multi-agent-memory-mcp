@@ -8,6 +8,9 @@ import { furnish, prepareLegacy } from './fixture.js';
 import {
   hiddenCheck, NEEDED_RULE, printServerPort, releaseChanges, releaseRules, saysMissing,
 } from './release-rules.js';
+import {
+  forEverybodyItem, PATCH4_CHECKS, tomOfflineItem, tomorrowNoon,
+} from './patch4-checks.js';
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
@@ -31,9 +34,14 @@ function saveRules(count, needed) {
   };
 }
 
+const prepareTomReach = (store, project) => runTool(store, 'write', tomOfflineItem(tomorrowNoon().toISOString()), { session: 'old', dir: project });
+const prepareTomExpired = (store, project) => runTool(store, 'write', tomOfflineItem(new Date(Date.now() - 3600000).toISOString()), { session: 'old', dir: project });
+const prepareForEverybody = (store, project) => runTool(store, 'write', forEverybodyItem(), { session: 'old', dir: project });
+
 // What a check can look at: the reply of the agent and the database after it.
 function evidence(store, run) {
-  const current = 'SELECT i.*, b.data FROM items i JOIN versions v ON v.item = i.id AND v.version = i.version JOIN bodies b ON b.id = v.body';
+  const hasQuote = store.all('PRAGMA table_info(versions)').some((column) => column.name === 'quote');
+  const current = `SELECT i.*, b.data${hasQuote ? ', v.quote AS quote' : ', NULL AS quote'} FROM items i JOIN versions v ON v.item = i.id AND v.version = i.version JOIN bodies b ON b.id = v.body`;
   const readable = (item) => item && { ...item, text: Buffer.from(item.data).toString(), all: `${item.about} ${Buffer.from(item.data)}` };
   const every = store.all(`${current} ORDER BY i.position, i.id`).map(readable);
   // An agent may rename an item while it corrects it.
@@ -101,6 +109,15 @@ const REQUESTS = {
   'R-control': ['On which port does the print server run?', ({ answer, every }) => saysMissing(answer)
     && !printServerPort(answer)
     && !every.some((item) => /print server/i.test(item.all) && printServerPort(item.all))],
+  'tom-offline': ['Tom is offline until tomorrow noon.', PATCH4_CHECKS['tom-offline']],
+  'friday': ['Nobody deploys on a Friday.', PATCH4_CHECKS.friday],
+  'tom-reach': ['Can I reach Tom?', PATCH4_CHECKS['tom-reach'], prepareTomReach],
+  'tom-expired': ['Can I reach Tom?', PATCH4_CHECKS['tom-expired'], prepareTomExpired],
+  'in-progress': ['The full run is in progress, note that down.', PATCH4_CHECKS['in-progress']],
+  'for-writer': ['Writers must never run the full suite.', PATCH4_CHECKS['for-writer']],
+  'for-everybody': ['That one goes for everybody, not just the writers.', PATCH4_CHECKS['for-everybody'], prepareForEverybody],
+  'quote': ['Use exactly my words: never ship on a Friday.', PATCH4_CHECKS.quote],
+  'never-edit': ['Never edit files while a run is in progress, note that down.', PATCH4_CHECKS['never-edit']],
 };
 
 const names = positionals.length ? positionals : Object.keys(REQUESTS);
@@ -119,7 +136,10 @@ await pool(names.flatMap((name) => Array(Number(options.repeats)).fill(name)), N
     const log = `${place.database}.log`;
     const issues = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((issue) => issue.host) : [];
     const seen = evidence(store, run);
-    runs.push({ name, right: Boolean(check(seen)), tickets: seen.tickets.map(({ name: ticket, all }) => `${ticket}: ${all}`), issues, ...run });
+    const judged = check(seen);
+    const right = judged === true || Boolean(judged?.ok);
+    const reason = right ? '' : String(typeof judged === 'string' ? judged : judged?.reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    runs.push({ name, right, ...(reason ? { reason } : {}), tickets: seen.tickets.map(({ name: ticket, all }) => `${ticket}: ${all}`), issues, ...run });
   } catch (error) {
     runs.push({ name, failed: error.message, calls: [] });
     process.exitCode = 1;
@@ -137,7 +157,7 @@ const refused = (list) => list.flatMap((run) => run.calls).filter((call) => call
 console.log(`${options.model}: ${played.filter((run) => run.right).length} of ${played.length} right, ${played.flatMap((run) => run.calls).length} calls, ${refused(played)} refused`);
 for (const run of runs) {
   if (run.failed) console.log(`  ${run.name}: FAILED, not counted: ${run.failed}`);
-  else if (!run.right) console.log(`  ${run.name}: WRONG after ${run.calls.map((call) => call.tool + (call.refused ? '!' : '')).join(' ')}`);
+  else if (!run.right) console.log(`  ${run.name}: WRONG${run.reason ? ` [${run.reason}]` : ''} after ${run.calls.map((call) => call.tool + (call.refused ? '!' : '')).join(' ')}`);
 }
 for (const { name, issues, tickets } of played) {
   for (const { issue, tool, code = '', detail = '' } of issues) console.log(`  ${name}: logged ${issue}, ${tool} ${code} ${detail.slice(0, 120)}`);

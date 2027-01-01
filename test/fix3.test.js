@@ -46,7 +46,7 @@ test('find and read report shared matches elsewhere by folder and count, never n
   call('A', 'write', note('k/port', 'kiosk port', 'kiosk port 9444', { directory: other }));
   call('A', 'write', note('k/private', 'kiosk port private', 'kiosk port 9444', { directory: other, personal: true }));
   call('A', 'write', note('k/secret', 'kiosk port secret', 'kiosk port 9444', { directory: other, kind: 'secret' }));
-  const expected = `No item here has all your words. Elsewhere: ${other} 1. Pass directory=${other} to search there.`;
+  const expected = `0 items here have all your words; ${other} has 1. Pass directory=${other} to search there.`;
   const found = call('B', 'find', { query: 'kiosk port' });
   assert.equal(found, expected);
   assert.doesNotMatch(found, /k\/port|k\/private|k\/secret/);

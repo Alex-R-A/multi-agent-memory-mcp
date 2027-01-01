@@ -5,7 +5,7 @@ import path from 'node:path';
 import { ABOUT_ACCEPTED, ABOUT_LIMIT, fail, KINDS, LEVELS, NAME_LIMIT, RULES } from './database.js';
 import { COMMIT, TOOLS, VERSION } from './definitions.js';
 import {
-  byId, bytesOf, close, countVisible, distance, documentFrequency, elsewhereMatches, elsewhereNamed, goals, isAbove, isCurrent, links, LISTED, locate, locateToChange, markSeen, nearest,
+  byId, bytesOf, close, countVisible, distance, documentFrequency, elsewhereMatches, elsewhereNamed, EXPIRED, goals, isAbove, isCurrent, links, LISTED, LISTED_LIVE, LIVE, locate, locateToChange, markSeen, nearest,
   physicalDirectory, PLACE, placeGoal, REMOVED, renamedFrom, save, scope, search, seenVersion, textOf, tidyName, unread, version, VISIBLE,
 } from './items.js';
 import { CODE_OF, failure, freshIssues, isStuck, record } from './log.js';
@@ -18,6 +18,8 @@ const ROLE_LIMIT = 2000;
 const HOOK_LIMIT = 9900;
 const HOOK_HEADING_RESERVE = 160;
 const SYNONYMS = { request: 'task', summary: 'about', reason: 'why' };
+const UNTIL_RELATIVE = /^(\d+(?:\.\d+)?)([smhdw])$/i;
+const UNTIL_UNITS = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000 };
 const WHOLE_LIMIT = 3000;
 const WHOLE_ITEM_LIMIT = 1000;
 const READ_LIMIT = 12000;
@@ -86,13 +88,31 @@ function checkArguments(tool, args) {
   const fits = (type, value) => {
     if (type.enum) return type.enum.includes(value);
     if (type.anyOf) return type.anyOf.some((option) => fits(option, value));
+    if (Array.isArray(type.type)) return type.type.some((kind) => fits({ ...type, type: kind }, value));
+    if (type.type === 'null') return value === null;
     if (type.type === 'array') return Array.isArray(value) && value.every((entry) => fits(type.items, entry));
     if (type.type === 'integer') return Number.isSafeInteger(value) && value >= 1;
     return typeof value === type.type && (typeof value !== 'string' || value.isWellFormed());
   };
-  const wanted = (type) => (type.enum ? `one of ${type.enum.join(', ')}`
-    : type.anyOf ? 'a name or a list of names'
-      : { array: 'a list of strings', integer: 'a whole number from 1', boolean: 'true or false', string: 'valid text' }[type.type]);
+  const wanted = (type) => {
+    if (type.enum) return `one of ${type.enum.join(', ')}`;
+    if (Array.isArray(type.type)) {
+      const nullable = type.type.includes('null');
+      const base = type.type.find((kind) => kind !== 'null');
+      if (base === 'string') return nullable ? 'valid text or null' : 'valid text';
+      if (base === 'array') return nullable ? 'a list of strings or null' : 'a list of strings';
+    }
+    if (type.anyOf) {
+      const nonNull = type.anyOf.filter((option) => option.type !== 'null');
+      const nullable = nonNull.length !== type.anyOf.length;
+      if (nullable && nonNull.length === 1) {
+        if (nonNull[0].type === 'string') return 'valid text or null';
+        if (nonNull[0].type === 'array') return 'a list of strings or null';
+      }
+      return 'a name or a list of names';
+    }
+    return { array: 'a list of strings', integer: 'a whole number from 1', boolean: 'true or false', string: 'valid text', null: 'null' }[type.type];
+  };
   for (const [name, value] of Object.entries(args)) {
     if (!fits(properties[name], value)) fail(`${name} must be ${wanted(properties[name])}. Nothing was done.`);
   }
@@ -119,7 +139,28 @@ function identify(store, tool, args, { session, thread = null, hostKnowsChildren
   return { own: session, author: session, session, child: false, level: 'full' };
 }
 
-const label = (item) => [item.kind, item.owner && 'personal', item.global && 'global', item.state !== 'open' && item.state]
+function forRoles(item) {
+  if (!item?.for_roles) return [];
+  try {
+    const roles = JSON.parse(item.for_roles);
+    return Array.isArray(roles) ? roles.filter((role) => typeof role === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+const roleBase = (role) => role.toLowerCase().split('-')[0];
+function roleMatches(requested, roles) {
+  if (!requested) return false;
+  const wanted = requested.toLowerCase();
+  return roles.some((role) => {
+    const value = role.toLowerCase();
+    return value === wanted || value === roleBase(wanted) || roleBase(value) === wanted;
+  });
+}
+
+const label = (item) => [item.kind, item.owner && 'personal', item.global && 'global', item.state !== 'open' && item.state,
+  forRoles(item).length ? `for ${forRoles(item).join(', ')}` : null]
   .filter(Boolean).join(', ');
 const brief = (item) => `${item.name} [${label(item)}]: ${clip(item.about, 113)}`;
 
@@ -149,18 +190,19 @@ function matchingLine(store, item, hit, query) {
 
 // Shared non-secret items with every query word, or this exact name, in folders this place cannot see.
 // The reply and the log name folders and counts only, never an item name.
-function elsewhereReply(store, place, query, { kind = null, exact = false } = {}) {
+function elsewhereReply(store, place, query, { kind = null, exact = false, here = 0 } = {}) {
   const rows = exact ? elsewhereNamed(store, place, tidyName(query)) : elsewhereMatches(store, place, query, { kind });
-  if (!rows.length) return null;
-  const folders = rows.map(({ dir, n }) => `${dir} ${n}`).join(', ');
-  const total = rows.reduce((sum, { n }) => sum + n, 0);
-  store.issue('found-elsewhere', `here 0, elsewhere ${total}: ${folders}`, { expected: 0, actual: total });
-  return `No item here has all your words. Elsewhere: ${folders}. Pass directory=${rows[0].dir} to search there.`;
+  const shownRows = rows.filter(({ n }) => n > here);
+  if (!shownRows.length) return null;
+  const folders = shownRows.map(({ dir, n }) => `${dir} has ${n}`).join(', ');
+  const top = shownRows[0].n;
+  store.issue('found-elsewhere', `here ${here}, elsewhere ${top}: ${folders}`, { expected: here, actual: top });
+  return `${count(here, 'item')} here ${here === 1 ? 'has' : 'have'} all your words; ${folders}. Pass directory=${shownRows[0].dir} to search there.`;
 }
 
 function topics(store, place) {
   return store.all(`SELECT CASE WHEN instr(i.name, '/') THEN substr(i.name, 1, instr(i.name, '/')) ELSE '(no topic)' END AS topic,
-    count(*) AS n, max(i.updated_at) AS newest FROM items i WHERE ${LISTED}
+    count(*) AS n, max(i.updated_at) AS newest FROM items i WHERE ${LISTED_LIVE}
     GROUP BY topic COLLATE NOCASE ORDER BY newest DESC`, place.bind);
 }
 
@@ -183,7 +225,7 @@ function lookForMoved(store, dir) {
 const linesLength = (lines) => lines.reduce((sum, entry) => sum + entry.length + 1, 0);
 
 function visibleRoleNames(store, place) {
-  return store.all(`SELECT DISTINCT i.name FROM items i WHERE i.name >= 'role/' AND i.name < 'role0' AND ${LISTED}
+  return store.all(`SELECT DISTINCT i.name FROM items i WHERE i.name >= 'role/' AND i.name < 'role0' AND ${LISTED_LIVE}
     ORDER BY i.name`, place.bind).map((row) => row.name);
 }
 
@@ -204,7 +246,7 @@ function roleNoteLines(store, item, dir, preface = null) {
 function roleSinceLines(store, place, who, item) {
   const at = store.get('SELECT rowid AS at FROM versions WHERE item = ? AND version = ?', item.id, item.version).at;
   const rows = store.all(`SELECT i.*, max(v.rowid) AS lastsave FROM versions v JOIN items i ON i.id = v.item
-    WHERE v.rowid > :after AND v.author != :me AND i.state != 'removed' AND ${PLACE}
+    WHERE v.rowid > :after AND v.author != :me AND i.state != 'removed' AND ${LIVE} AND ${PLACE}
     GROUP BY i.id ORDER BY lastsave DESC`, { ...place.bind, after: at, me: who.author });
   const newest = rows.slice(0, 3);
   return [
@@ -214,12 +256,32 @@ function roleSinceLines(store, place, who, item) {
 }
 
 function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }) {
+  const requestedRole = args.role?.trim();
   const totals = store.get(`SELECT count(*) AS items, count(*) FILTER (WHERE i.kind = 'decision') AS decisions,
-    count(i.owner) AS personal, count(*) FILTER (WHERE i.global = 0) AS here FROM items i WHERE ${LISTED}`, place.bind);
+    count(i.owner) AS personal, count(*) FILTER (WHERE i.global = 0) AS here FROM items i WHERE ${LISTED_LIVE}`, place.bind);
   if (!existsSync(dir) && !store.get('SELECT count(*) AS n FROM items WHERE dir = ?', dir).n) return `There is no folder ${dir}${VERSION_TAG}`;
   if (!totals.here) lookForMoved(store, dir);
-  const rules = store.all(`SELECT i.* FROM items i WHERE i.kind IN ('directive', 'instruction') AND i.state != 'done' AND ${LISTED}
-    ORDER BY i.kind, i.id`, place.bind).sort((a, b) => distance(a, place) - distance(b, place));
+  const rules = store.all(`SELECT i.* FROM items i WHERE i.kind IN ('directive', 'instruction') AND i.state != 'done' AND ${LISTED_LIVE}
+    ORDER BY i.kind, i.id`, place.bind);
+  const baseOrder = new Map(rules.map((rule, index) => [rule.id, index]));
+  rules.sort((a, b) => {
+    const am = requestedRole && forRoles(a).length && !roleMatches(requestedRole, forRoles(a)) ? 1 : 0;
+    const bm = requestedRole && forRoles(b).length && !roleMatches(requestedRole, forRoles(b)) ? 1 : 0;
+    return am - bm || distance(a, place) - distance(b, place) || baseOrder.get(a.id) - baseOrder.get(b.id);
+  });
+  const nowAll = store.all(`SELECT i.* FROM items i WHERE ${LISTED_LIVE} AND i.until IS NOT NULL AND i.state != 'done'
+    ORDER BY i.until ASC, i.id`, place.bind);
+  if (args.brief) {
+    const countsLine = `Rules: ${rules.length}, items: ${totals.items}, NOW: ${nowAll.length}`;
+    let folder = dir;
+    let reply = `Memoria ${VERSION}, ${COMMIT}\nFolder: ${folder}\n${countsLine}`;
+    if (reply.length >= 400) {
+      const excess = reply.length - 399;
+      folder = `${folder.slice(0, Math.max(1, folder.length - excess - 3))}...`;
+      reply = `Memoria ${VERSION}, ${COMMIT}\nFolder: ${folder}\n${countsLine}`;
+    }
+    return reply;
+  }
   const open = goals(store, place).filter((goal) => goal.state !== 'done');
   const number = (value, unit) => (value ? count(value, unit) : `no ${unit}s`);
   const out = [`${totals.items
@@ -229,17 +291,16 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
     ? 'Not listed here does not mean not saved. find covers this folder, its subfolders, its parents and globals; removed items are excluded.'
     : 'Pass task="what you are working on" to see matching items first. find covers this folder, its subfolders, its parents and globals; removed items are excluded.';
 
-  const requestedRole = args.role?.trim();
   let roleItem = null;
   let roleLines = [];
   if (requestedRole) {
     const roleName = `role/${requestedRole}`;
-    roleItem = nearest(store.all(`SELECT i.* FROM items i WHERE i.name = :name AND ${LISTED}`, { ...place.bind, name: roleName }), place) ?? null;
+    roleItem = nearest(store.all(`SELECT i.* FROM items i WHERE i.name = :name AND ${LISTED_LIVE}`, { ...place.bind, name: roleName }), place) ?? null;
     roleLines = roleItem ? roleNoteLines(store, roleItem, dir)
       : [`ROLE ${roleName} not found.`, `Existing role notes: ${visibleRoleNames(store, place).join(', ') || 'none'}.`, 'To save a role note: write name="role/<label>".'];
   } else {
     roleItem = store.all(`SELECT i.*, max(v.rowid) AS lastsave FROM items i JOIN versions v ON v.item = i.id
-      WHERE i.name >= 'role/' AND i.name < 'role0' AND v.author = :me AND ${LISTED}
+      WHERE i.name >= 'role/' AND i.name < 'role0' AND v.author = :me AND ${LISTED_LIVE}
       GROUP BY i.id ORDER BY lastsave DESC LIMIT 1`, { ...place.bind, me: who.author })[0] ?? null;
     if (roleItem) roleLines = roleNoteLines(store, roleItem, dir, `Using ${roleItem.name}, the role note this session saved most recently.`);
   }
@@ -301,7 +362,7 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
       const text = textOf(store, version(store, rule));
       const extra = text === null ? rule.size : Math.max(0, text.length - rule.about.length);
       const where = rule.global ? ', global' : isAbove(rule, place) ? '' : `, only for work in ${path.relative(dir, rule.dir)}`;
-      const entry = `- ${rule.name} [${rule.kind}${rule.state === 'doubtful' ? ', doubtful' : ''}${where}, saved ${age(rule.updated_at)}${rule.author === who.author ? ' by you' : ''}]: ${rule.about}${extra > 0 ? ` (+${size(extra)})` : ''}`;
+      const entry = `- ${rule.name} [${rule.kind}${rule.state === 'doubtful' ? ', doubtful' : ''}${forRoles(rule).length ? `, for ${forRoles(rule).join(', ')}` : ''}${where}, saved ${age(rule.updated_at)}${rule.author === who.author ? ' by you' : ''}]: ${rule.about}${extra > 0 ? ` (+${size(extra)})` : ''}`;
       if (entry.length > room || entry.length + 1 > lineRoom) continue;
       if (!add(entry)) continue;
       room -= entry.length;
@@ -360,8 +421,10 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
     if (entries.length < total && more) add(`${total - entries.length} more: ${more}`);
   };
   const entry = (item) => line(item, dir) + (matching.has(item.id) ? inFull(item) ?? '' : '');
+  const entryNow = (item) => `- ${item.name} [${label(item)}] until ${item.until}: ${clip(item.about, 160)}`;
+  section('NOW', nowAll.slice(0, 5), nowAll.length, null, entryNow, 800);
   section('GOALS, in order', open.slice(0, 5), open.length, 'find with kind="goal"', (goal, k) => `${k + 1}. ${entry(goal)}`, 2000);
-  const mine = store.all(`SELECT i.* FROM items i WHERE i.owner IS NOT NULL AND ${LISTED} ORDER BY i.updated_at DESC, i.id LIMIT 4`, place.bind)
+  const mine = store.all(`SELECT i.* FROM items i WHERE i.owner IS NOT NULL AND ${LISTED_LIVE} ORDER BY i.updated_at DESC, i.id LIMIT 4`, place.bind)
     .filter((item) => !shown.has(item.id));
   section('YOUR PERSONAL ITEMS', mine, totals.personal, 'find searches them too', entry, 1500);
   if (args.task?.trim()) {
@@ -384,7 +447,7 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
       else add('', message);
     }
   }
-  const newestAll = store.all(`SELECT i.* FROM items i WHERE i.state != 'done' AND ${LISTED} ORDER BY i.updated_at DESC, i.id`, place.bind)
+  const newestAll = store.all(`SELECT i.* FROM items i WHERE i.state != 'done' AND ${LISTED_LIVE} ORDER BY i.updated_at DESC, i.id`, place.bind)
     .filter((item) => !shown.has(item.id));
   const newest = newestAll.slice(0, args.task ? 4 : 8);
   section('NEWEST OTHER ITEMS', newest, newestAll.length, 'find with query="/"', (item) => line(item, dir));
@@ -435,8 +498,8 @@ function removedEarlier(store, place, query) {
 
 const isTopic = (value) => typeof value === 'string' && /^[^\s/][^\s]*\/$/.test(value);
 
-function inTopic(store, place, topic, kind = null) {
-  return store.all(`SELECT i.* FROM items i WHERE i.name >= :low AND i.name < :high AND (:kind IS NULL OR i.kind = :kind) AND ${LISTED}
+function inTopic(store, place, topic, kind = null, { live = true } = {}) {
+  return store.all(`SELECT i.* FROM items i WHERE i.name >= :low AND i.name < :high AND (:kind IS NULL OR i.kind = :kind) AND ${live ? LISTED_LIVE : LISTED}
     ORDER BY i.updated_at DESC, i.id`, { ...place.bind, low: topic, high: `${topic.slice(0, -1)}0`, kind });
 }
 
@@ -453,15 +516,30 @@ function find(store, args, { place, dir }) {
   let query = args.query?.trim();
   if (query?.endsWith('*')) query = query.replace(/\*+$/, '').trim();
   if (!existsSync(dir) && !store.get('SELECT count(*) AS n FROM items WHERE dir = ?', dir).n) return `There is no folder ${dir}`;
-  if (query === '/') return topics(store, place).map(({ topic, n }) => `${topic} ${n}`).join(', ') || 'Nothing saved yet.';
+  const expiredLine = (names) => {
+    const unique = [...new Set(names)];
+    return unique.length ? `${count(unique.length, 'expired item')} ${unique.length === 1 ? 'matches' : 'match'}: ${unique.join(', ')}` : '';
+  };
+  const withExpired = (text, names) => {
+    const line = expiredLine(names);
+    return line ? `${text}\n${line}` : text;
+  };
+  if (query === '/') {
+    const expired = store.all(`SELECT DISTINCT i.name FROM items i WHERE ${PLACE} AND i.state != 'removed' AND ${EXPIRED}
+      ORDER BY i.updated_at DESC, i.id`, place.bind).map((row) => row.name);
+    return withExpired(topics(store, place).map(({ topic, n }) => `${topic} ${n}`).join(', ') || 'Nothing saved yet.', expired);
+  }
   if (query === 'ticket/') {
-    const tickets = store.all(`SELECT i.* FROM items i WHERE i.name >= 'ticket/' AND i.name < 'ticket0' AND i.dir = :home
-      AND (i.owner IS NULL OR i.owner IN (:own, :session)) ORDER BY i.updated_at DESC, i.id`, { home: HOME, own: place.bind.own, session: place.bind.session });
-    if (!tickets.length) return '0 items';
+    const base = `SELECT i.* FROM items i WHERE i.name >= 'ticket/' AND i.name < 'ticket0' AND i.dir = :home
+      AND (i.owner IS NULL OR i.owner IN (:own, :session))`;
+    const bind = { home: HOME, own: place.bind.own, session: place.bind.session };
+    const tickets = store.all(`${base} AND ${LIVE} ORDER BY i.updated_at DESC, i.id`, bind);
+    const expired = store.all(`${base} AND ${EXPIRED} ORDER BY i.updated_at DESC, i.id`, bind).map((item) => item.name);
+    if (!tickets.length) return withExpired('0 items', expired);
     const limit = Math.min(args.limit ?? 40, 100);
     const { from, note } = pageOf(tickets.length, limit, page);
     const shown = tickets.slice(from, from + limit);
-    return [`${count(tickets.length, 'item')}${note}`, ...shown.map((item) => `${item.name}  (${outcome(store, item)})\n    ${item.about}`)].join('\n');
+    return withExpired([`${count(tickets.length, 'item')}${note}`, ...shown.map((item) => `${item.name}  (${outcome(store, item)})\n    ${item.about}`)].join('\n'), expired);
   }
   const gone = query && !isTopic(query) ? removedEarlier(store, place, query) : [];
   const nothing = () => {
@@ -472,13 +550,19 @@ function find(store, args, { place, dir }) {
   if (!query || isTopic(query)) {
     const items = query ? inTopic(store, place, query, kind)
       : kind === 'goal' ? goals(store, place)
-        : kind ? store.all(`SELECT i.* FROM items i WHERE i.kind = :kind AND ${LISTED} ORDER BY i.updated_at DESC, i.id DESC`, { ...place.bind, kind })
-          : store.all(`SELECT i.* FROM items i WHERE ${LISTED} ORDER BY i.updated_at DESC, i.id DESC`, place.bind);
-    if (!items.length) return nothing();
+        : kind ? store.all(`SELECT i.* FROM items i WHERE i.kind = :kind AND ${LISTED_LIVE} ORDER BY i.updated_at DESC, i.id DESC`, { ...place.bind, kind })
+          : store.all(`SELECT i.* FROM items i WHERE ${LISTED_LIVE} ORDER BY i.updated_at DESC, i.id DESC`, place.bind);
+    const expired = (query ? store.all(`SELECT i.name FROM items i WHERE i.name >= :low AND i.name < :high AND (:kind IS NULL OR i.kind = :kind)
+        AND ${PLACE} AND i.state != 'removed' AND ${EXPIRED} ORDER BY i.updated_at DESC, i.id`, { ...place.bind, low: query, high: `${query.slice(0, -1)}0`, kind })
+      : kind ? store.all(`SELECT i.name FROM items i WHERE i.kind = :kind AND ${PLACE} AND i.state != 'removed' AND ${EXPIRED}
+          ORDER BY i.updated_at DESC, i.id DESC`, { ...place.bind, kind })
+        : store.all(`SELECT i.name FROM items i WHERE ${PLACE} AND i.state != 'removed' AND ${EXPIRED} ORDER BY i.updated_at DESC, i.id DESC`, place.bind))
+      .map((row) => row.name);
+    if (!items.length) return withExpired(nothing(), expired);
     const limit = Math.min(args.limit ?? 40, 100);
     const { from, note } = pageOf(items.length, limit, page);
     const shown = items.slice(from, from + limit);
-    return [`${count(items.length, 'item')}${note}`, ...shown.map((item) => (shown.length > 12 && !RULES.includes(item.kind) ? brief(item) : line(item, dir)))].join('\n');
+    return withExpired([`${count(items.length, 'item')}${note}`, ...shown.map((item) => (shown.length > 12 && !RULES.includes(item.kind) ? brief(item) : line(item, dir)))].join('\n'), expired);
   }
 
   const wanted = words(query);
@@ -488,12 +572,14 @@ function find(store, args, { place, dir }) {
   if (!wanted.length && !phrase) fail(`"${clip(query, 60)}" has only words that are too common to search. Add a distinctive one, or list the topics with query="/".`);
   const hits = phrase ? search(store, place, query, { kind, phrase: true }) : search(store, place, query, { kind });
   const every = wanted.length ? hits.filter((hit) => hit.matched.length === wanted.length).length : 0;
-  const elsewhere = every === 0 && wanted.length ? elsewhereReply(store, place, query, { kind }) : null;
+  const elsewhere = wanted.length && every < 3 ? elsewhereReply(store, place, query, { kind, here: every }) : null;
+  const expired = (phrase ? search(store, place, query, { kind, phrase: true, expired: true }) : search(store, place, query, { kind, expired: true }))
+    .map((hit) => hit.name);
   const cut = wordsCut(query);
   const cutNote = cut ? `\nNote: only the first 32 words were searched; ${cut} more were not.` : '';
   if (!hits.length) {
-    if (elsewhere) return [elsewhere, ...gone].join('\n') + cutNote;
-    return nothing() + cutNote;
+    if (elsewhere) return withExpired([elsewhere, ...gone].join('\n') + cutNote, expired);
+    return withExpired(nothing() + cutNote, expired);
   }
   const good = phrase || wanted.length <= 1 ? hits : close(hits);
   const limit = Math.min(args.limit ?? 10, 100);
@@ -506,8 +592,8 @@ function find(store, args, { place, dir }) {
     if (phrase) out.push(`Searching for "${query}" as a phrase.`);
     else if (wanted.length === 1) out.push(`These are all the items containing "${wanted[0]}" ${wanted[0].length > 3 ? 'or a longer form of it' : 'as a word of its own'}. Other spellings need another search.`);
     else if (every) out.push(`${count(every, 'item')} ${every === 1 ? 'has' : 'have'} all ${wanted.length} words, listed among the first.`);
-    else if (elsewhere) out.push(elsewhere);
-    else out.push(`No item has all your words. Items with each word or a longer form: ${wanted.map((word) => `${word} ${hits.filter((hit) => hit.matched.includes(word)).length}`).join(', ')}.`);
+    else if (!elsewhere) out.push(`No item has all your words. Items with each word or a longer form: ${wanted.map((word) => `${word} ${hits.filter((hit) => hit.matched.includes(word)).length}`).join(', ')}.`);
+    if (elsewhere) out.push(elsewhere);
   }
   const terms = phrase ? [] : wanted;
   for (const hit of shown) {
@@ -515,7 +601,7 @@ function find(store, args, { place, dir }) {
     if (limit > 20) out.push(RULES.includes(item.kind) ? line(item, dir) : brief(item));
     else out.push(line(item, dir) + (terms.length ? partial(hit, terms) : '') + ((!terms.length || hit.matched.length * 2 >= terms.length) ? matchingLine(store, item, hit, query) : ''));
   }
-  return [...out, ...gone].join('\n') + cutNote;
+  return withExpired([...out, ...gone].join('\n') + cutNote, expired);
 }
 
 function readSeveral(store, args, context) {
@@ -523,7 +609,7 @@ function readSeveral(store, args, context) {
   if (args.lines || args.match || args.version || args.save_to || args.history) fail('lines, match, history, version and save_to need a single name');
   const named = Array.isArray(args.name);
   const asked = new Set((named ? args.name : []).filter((name) => !isTopic(name)).map((name) => locate(store, place, name, { removed: true }).id));
-  const items = [...new Map((named ? args.name : [args.name]).flatMap((name) => (isTopic(name) ? inTopic(store, place, name)
+  const items = [...new Map((named ? args.name : [args.name]).flatMap((name) => (isTopic(name) ? inTopic(store, place, name, null, { live: false })
     : [locate(store, place, name, { removed: true })])).map((item) => [item.id, item])).values()];
   if (!items.length) fail(named ? 'name is empty' : `No topic ${args.name}`, named ? 'INVALID_ARGUMENT' : 'NOT_FOUND');
   let left = TOPIC_LIMIT;
@@ -539,7 +625,8 @@ function readSeveral(store, args, context) {
     }
     left -= text.length;
     if (!locked) context.opened.push(item);
-    out.push(`${line(item, dir)}\n---\n${text.trim()}\n`);
+    const validity = validityLine(item);
+    out.push(`${validity ? `${validity}\n` : ''}${line(item, dir)}\n---\n${text.trim()}\n`);
   }
   if (rest.length) {
     out.push(`NOT SHOWN, ${rest.length} too long for this reply; open them by name:\n${rest.slice(0, 60).map((item) => `${item.name} (${size(item.size)}): ${clip(item.about, 103)}`).join('\n')}${rest.length > 60 ? `\nand ${rest.length - 60} more: find with query="${args.name}"` : ''}`);
@@ -638,6 +725,24 @@ function pickLines(lines, wanted) {
   return { text: out.join('\n'), next: null };
 }
 
+function quoteBlock(row) {
+  if (row?.quote === null || row?.quote === undefined) return [];
+  if (row.quote === '') return ["Agent's wording:", '    No user quote was given.'];
+  return ["User's words:", ...row.quote.split('\n').map((line) => `    ${line}`)];
+}
+
+function validityLine(item) {
+  if (!item?.until) return null;
+  const untilMs = Date.parse(item.until);
+  if (!Number.isFinite(untilMs)) return null;
+  const elapsed = Date.now() - untilMs;
+  if (elapsed <= 0) return `Valid until ${item.until}.`;
+  const hours = elapsed / 3600000;
+  const rounded = Math.max(1, Math.round(hours));
+  const ago = rounded < 48 ? `${rounded}h ago` : `${Math.round(hours / 24)}d ago`;
+  return `EXPIRED: this was valid until ${item.until}, ${ago}; treat it as history.`;
+}
+
 function read(store, args, context) {
   const { place, who, dir } = context;
   if (Array.isArray(args.name) || isTopic(args.name)) return readSeveral(store, args, context);
@@ -651,7 +756,9 @@ function read(store, args, context) {
     }
     throw error;
   }
-  if (args.history) return history(store, args, item, who);
+  const validity = validityLine(item);
+  const validityPrefix = validity ? `${validity}\n` : '';
+  if (args.history) return `${validityPrefix}${history(store, args, item, who)}`;
   const row = version(store, item, args.version);
   if (row.owner && ![who.own, who.session].includes(row.owner)) fail(`v${row.version} was personal to another session`, 'NOT_YOURS');
   const old = row.version !== item.version;
@@ -662,15 +769,20 @@ function read(store, args, context) {
   const head = old
     ? `${item.name}  v${row.version} of ${item.version}, NOT CURRENT, saved ${age(row.at)}. Read without version for the current text.\n    ${row.about}`
     : line(item, dir);
-  if (text === null) return `${head}${originNote(store, item)}\n---\n(not text; use save_to to get the file)`;
+  const quoted = quoteBlock(row);
+  const quotedText = quoted.length ? `\n${quoted.join('\n')}` : '';
+  if (text === null) return `${validityPrefix}${head}${quotedText}${originNote(store, item)}\n---\n(not text; use save_to to get the file)`;
   const lines = text.split('\n');
-  if (args.match !== undefined) return `${head}\n--- ${matchLines(lines, args.match)}`;
+  if (args.match !== undefined) return `${validityPrefix}${head}${quotedText}\n--- ${matchLines(lines, args.match)}`;
   const tags = JSON.parse(item.tags);
   const part = pickLines(lines, args.lines);
-  const out = [head];
+  const out = [];
+  if (validity) out.push(validity);
+  out.push(head);
   if (!old && item.version > 1) out.push(`    changed ${item.version - 1}x, last because: ${row.why ?? 'not given'}`);
   if (!old && tags.length) out.push(`    tags: ${tags.join(', ')}`);
   if (!old && item.source) out.push(originNote(store, item).trim());
+  if (quoted.length) out.push(...quoted);
   out.push('---', part.text);
   if (part.next) out.push(`--- continues: read with lines="${part.next}" (${lines.length} lines in all)`);
   if (!old && args.lines === undefined && item.kind !== 'secret' && !item.source) {
@@ -725,11 +837,51 @@ function validAbout(given) {
   return about;
 }
 
+function parseUntil(value) {
+  if (value === null) return null;
+  if (typeof value !== 'string') fail('until must be an ISO date/time or a relative time like 1d or 3h. Nothing was done.');
+  const input = value.trim();
+  if (!input) return null;
+  const relative = UNTIL_RELATIVE.exec(input);
+  if (relative) return new Date(Date.now() + Number(relative[1]) * UNTIL_UNITS[relative[2].toLowerCase()]).toISOString();
+  const parsed = Date.parse(input);
+  if (!Number.isFinite(parsed)) fail(`until must be an ISO date/time or a relative time like 1d or 3h; got "${clip(input, 80)}". Nothing was done.`);
+  return new Date(parsed).toISOString();
+}
+
+function validQuote(value, kind) {
+  if (value === undefined) return undefined;
+  if (kind === 'secret') fail('A secret cannot carry a quote. Nothing was done.', 'NOT_ALLOWED');
+  if (value === null) return '';
+  const text = String(value);
+  return text.trim() ? text : '';
+}
+
+function validFor(value, kind) {
+  if (!RULES.includes(kind)) fail('for is only for rules (directive or instruction). Nothing was done.');
+  if (value === null) return null;
+  const seen = new Set();
+  const roles = value.map((role) => role.trim()).filter(Boolean).filter((role) => {
+    const key = role.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return roles.length ? JSON.stringify(roles) : null;
+}
+
 function validTags(store, tags) {
   const all = [...new Set(tags.map((tag) => tag.trim()).filter(Boolean))];
   const kept = all.slice(0, 50).map((tag) => clip(tag, 100));
-  if (kept.join() !== all.join()) store.issue('cut', `${count(all.length, 'tag')}, the longest with ${Math.max(...all.map((tag) => tag.length))} characters`);
-  return JSON.stringify(kept);
+  const dropped = all.length - kept.length;
+  const clipped = all.slice(0, 50).filter((tag) => tag.length > 100).length;
+  let notice = '';
+  if (kept.join() !== all.join()) {
+    store.issue('cut', `${count(all.length, 'tag')}, the longest with ${Math.max(...all.map((tag) => tag.length))} characters`);
+    const parts = [dropped && `${dropped} dropped`, clipped && `${clipped} clipped to 100 characters`].filter(Boolean);
+    notice = `\nTags: ${parts.join(', ')} (${kept.length} kept).`;
+  }
+  return { json: JSON.stringify(kept), notice };
 }
 
 function loadFile(store, args, dir) {
@@ -786,6 +938,13 @@ function write(store, args, { place, who, dir, call, file, rootDir }) {
   const about = validAbout(args.about);
   const kind = args.kind ?? prior?.kind ?? (file ? 'file' : 'note');
   if (args.before !== undefined && kind !== 'goal') fail('before is only for goals. Nothing was saved.');
+  let forJson;
+  if (args.for !== undefined) {
+    if (!RULES.includes(kind)) fail('for is only for rules (directive or instruction). Nothing was saved.');
+    forJson = validFor(args.for, kind);
+  } else forJson = RULES.includes(kind) ? prior?.for_roles ?? null : null;
+  const untilValue = args.until !== undefined ? parseUntil(args.until) : prior?.until ?? null;
+  const quoteOption = args.quote !== undefined ? validQuote(args.quote, kind) : kind === 'secret' ? null : undefined;
   // Without content only the summary of an existing item changes. Taking the summary for the text would throw the text away.
   const given = file || args.content?.trim();
   const keep = Boolean(prior && !given && textOf(store, version(store, prior)) !== prior.about);
@@ -793,29 +952,31 @@ function write(store, args, { place, who, dir, call, file, rootDir }) {
   if (prior?.kind === 'secret' && kind !== 'secret') {
     fail(`${prior.name} is a secret. As a ${kind} its text would be readable for everyone and in every search. Nothing was saved. Leave kind out to keep it encrypted, or save what is not secret under another name.`, 'NOT_ALLOWED');
   }
+  const tagInfo = args.tags ? validTags(store, args.tags) : null;
   const body = file ? file.bytes : keep ? undefined : args.content?.trim() ? args.content : about;
   const saved = file ? `, ${size(file.bytes.length)} copied from the file` : '';
   // A secret keeps no fingerprint of its file, because a short password could be guessed from it.
-  const common = { about, kind, source: kind === 'secret' ? null : keep ? prior.source : file?.source ?? null };
+  const common = { about, kind, source: kind === 'secret' ? null : keep ? prior.source : file?.source ?? null, until: untilValue, for_roles: forJson };
   const position = () => (kind === 'goal' ? placeGoal(store, prior ? scope(prior.dir, who) : place, args, prior?.id) : null);
+  const quoteArgs = quoteOption !== undefined ? { quote: quoteOption } : {};
   if (prior) {
     const next = save(store, {
-      ...prior, ...common, tags: args.tags ? validTags(store, args.tags) : prior.tags,
+      ...prior, ...common, tags: tagInfo ? tagInfo.json : prior.tags,
       state: prior.state === 'doubtful' ? 'open' : prior.state,
       global: args.global === undefined ? prior.global : Number(args.global),
       position: kind === 'goal' && prior.kind === 'goal' && args.before === undefined ? prior.position : position(),
-    }, body, { why: args.why.trim(), author: who.author, call });
-    return `Saved ${next.name} v${next.version}${next.owner ? ' (personal)' : next.global ? ' (global)' : ''} in ${next.dir}${saved}${reach(prior, next)}${prior.state === 'doubtful' ? '. It was marked doubtful; it is open again' : prior.state === 'done' ? '. It is still marked done; if there is work left, mark it open' : ''}${keep ? '. Only the summary was changed; to replace the text, pass content' : ''}${ruleWarnings(store, next, rootDir)}`;
+    }, body, { why: args.why.trim(), author: who.author, call, ...quoteArgs });
+    return `Saved ${next.name} v${next.version}${next.owner ? ' (personal)' : next.global ? ' (global)' : ''} in ${next.dir}${saved}${reach(prior, next)}${prior.state === 'doubtful' ? '. It was marked doubtful; it is open again' : prior.state === 'done' ? '. It is still marked done; if there is work left, mark it open' : ''}${keep ? '. Only the summary was changed; to replace the text, pass content' : ''}${ruleWarnings(store, next, rootDir)}${tagInfo?.notice ?? ''}`;
   }
   if (!args.global && !args.directory && [homedir(), path.parse(dir).root].includes(dir)) store.issue('wide-folder');
   const former = renamedFrom(store, place, name);
   const topic = name.includes('/') ? `${name.split('/')[0].toLowerCase()}/` : null;
   const related = topic ? search(store, place, `${name.replace(/[/_-]/g, ' ')} ${about}`)
     .filter((hit) => hit.dir === dir && hit.strength >= 0.3 && hit.name.toLowerCase().startsWith(topic)).slice(0, 3) : [];
-  const created = save(store, { dir, name, ...common, tags: validTags(store, args.tags ?? []), owner: args.personal ? who.own : null, global: args.global ? 1 : 0,
-    position: position() }, body, { why: args.why?.trim() || null, author: who.author, call });
+  const created = save(store, { dir, name, ...common, tags: tagInfo ? tagInfo.json : '[]', owner: args.personal ? who.own : null, global: args.global ? 1 : 0,
+    position: position() }, body, { why: args.why?.trim() || null, author: who.author, call, ...quoteArgs });
   return `Saved ${name} v1 (${args.personal ? 'personal' : args.global ? 'shared, global' : 'shared'}) in ${created.dir}${saved}${former && former.state !== 'removed' && isAbove(former, place) ? `\n${former.name} had this name before. If both say the same, remove one.` : ''}${related.length
-    ? `\nAlso under ${topic} If this makes one of them wrong, edit or mark it:\n${related.map((hit) => `  ${hit.name}: ${byId(store, hit.id).about}`).join('\n')}` : ''}${ruleWarnings(store, created, rootDir)}`;
+    ? `\nAlso under ${topic} If this makes one of them wrong, edit or mark it:\n${related.map((hit) => `  ${hit.name}: ${byId(store, hit.id).about}`).join('\n')}` : ''}${ruleWarnings(store, created, rootDir)}${tagInfo?.notice ?? ''}`;
 }
 
 // The summary with the same correction, if it holds the old words once, or everywhere with `all`, and not as part of a longer word.
@@ -868,8 +1029,9 @@ function edit(store, args, context) {
   let { old, about } = args;
   const { rename } = args;
   let added = args.new;
-  if (added === undefined && about === undefined && args.tags === undefined && rename === undefined && args.personal === undefined && args.global === undefined) {
-    fail('Nothing to change. Give new (with old to replace text, without it to add to the end), or about, tags, rename.');
+  if (added === undefined && about === undefined && args.tags === undefined && rename === undefined && args.personal === undefined && args.global === undefined
+    && args.until === undefined && args.quote === undefined && args.for === undefined) {
+    fail('Nothing to change. Give new (with old to replace text, without it to add to the end), or about, tags, rename, until, quote, for.');
   }
   if (old !== undefined && (!old || added === undefined)) fail('old needs the exact text to replace, and new the text to put there');
   // A correction belongs in the summary too, or agents that read only the summary go on with the old fact. Not for a secret:
@@ -908,6 +1070,14 @@ function edit(store, args, context) {
     }
     if (!body.trim()) fail('That would leave the item empty. To take it away, mark it removed.');
   }
+  let forJson = item.for_roles;
+  if (args.for !== undefined) {
+    if (!RULES.includes(item.kind)) fail('for is only for rules (directive or instruction). Nothing was done.');
+    forJson = validFor(args.for, item.kind);
+  }
+  const untilValue = args.until !== undefined ? parseUntil(args.until) : item.until;
+  const quoteOption = args.quote !== undefined ? validQuote(args.quote, item.kind) : undefined;
+  const tagInfo = args.tags ? validTags(store, args.tags) : null;
   const name = rename === undefined ? item.name : validName(rename);
   const owner = args.personal === false || args.global ? null : item.owner;
   clashes(store, { ...item, name, owner });
@@ -916,11 +1086,12 @@ function edit(store, args, context) {
     store.run('DELETE FROM aliases WHERE name = ? AND item = ?', name, item.id);
   }
   const next = save(store, { ...item, name, owner, about: about === undefined ? item.about : validAbout(about),
-    tags: args.tags ? validTags(store, args.tags) : item.tags, global: args.global === undefined ? item.global : Number(args.global) },
-  body, { why: args.why?.trim() || null, author: who.author, call });
+    tags: tagInfo ? tagInfo.json : item.tags, global: args.global === undefined ? item.global : Number(args.global),
+    until: untilValue, for_roles: forJson },
+  body, { why: args.why?.trim() || null, author: who.author, call, ...(quoteOption !== undefined ? { quote: quoteOption } : {}) });
   const summary = args.about !== undefined || (about === undefined && added === undefined) ? ''
     : about === undefined ? `\nIts summary still says: "${item.about}". If that is no longer right, edit about.` : `\nIts summary now says: "${next.about}"`;
-  return `Saved ${next.name} v${next.version}${next.owner ? ' (your personal item)' : next.global ? ' (global)' : ''} in ${next.dir}${reach(item, next)}${summary}${meanwhile(store, context, item)}`;
+  return `Saved ${next.name} v${next.version}${next.owner ? ' (your personal item)' : next.global ? ' (global)' : ''} in ${next.dir}${reach(item, next)}${summary}${meanwhile(store, context, item)}${tagInfo?.notice ?? ''}`;
 }
 
 function mark(store, args, context) {
@@ -1083,11 +1254,15 @@ function perform(store, tool, args, caller, trace) {
       const ready = prepare();
       let text;
       if (tool === 'start') {
-        const candidateRows = newsRows(store, ready);
-        const newsLength = newsBound(store, candidateRows);
-        ready.maxLength = Math.min(START_LIMIT, Math.max(0, HOOK_LIMIT - HOOK_HEADING_RESERVE - newsLength));
-        const own = READERS[tool](store, args, ready);
-        text = renderNews(store, newsRows(store, ready, own), own, Infinity);
+        if (args.brief) {
+          text = READERS.start(store, args, ready);
+        } else {
+          const candidateRows = newsRows(store, ready);
+          const newsLength = newsBound(store, candidateRows);
+          ready.maxLength = Math.min(START_LIMIT, Math.max(0, HOOK_LIMIT - HOOK_HEADING_RESERVE - newsLength));
+          const own = READERS[tool](store, args, ready);
+          text = renderNews(store, newsRows(store, ready, own), own, Infinity);
+        }
       } else {
         text = news(store, ready, READERS[tool](store, args, ready));
       }

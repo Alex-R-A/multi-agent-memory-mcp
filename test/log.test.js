@@ -106,7 +106,7 @@ const PROVOKE = {
   },
   'found-elsewhere': ({ call, other }) => {
     call('A', 'write', { name: 'k/port', about: 'kiosk port', content: 'kiosk port 9444', directory: other });
-    assert.match(call('A', 'find', { query: 'kiosk port' }), /^No item here has all your words\. Elsewhere:/);
+    assert.match(call('A', 'find', { query: 'kiosk port' }), /^0 items here have all your words; /);
   },
   'not-saved': ({ call }) => {
     call('A', 'write', { name: 'n/saved', about: 'first' });

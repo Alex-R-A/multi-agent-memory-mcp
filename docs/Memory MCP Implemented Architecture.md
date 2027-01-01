@@ -1,6 +1,6 @@
 # Memory MCP Implemented Architecture
 
-This describes the code in this repository, version 0.6.1. [Usage](Memory%20MCP%20Usage.md) covers setup and commands. If a `docs/Archive` folder exists, it holds older plans that do not describe the current code.
+This describes the code in this repository, version 0.7.0. [Usage](Memory%20MCP%20Usage.md) covers setup and commands. If a `docs/Archive` folder exists, it holds older plans that do not describe the current code.
 
 ## Purpose And Boundaries
 

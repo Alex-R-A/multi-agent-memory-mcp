@@ -116,7 +116,7 @@ test('folders see upwards and downwards but never sideways, whatever path is use
   symlinkSync(project, path.join(other, 'link'));
   assert.deepEqual(seen(path.join(other, 'link')), ['top', 'deep', 'everywhere']);
   call('A', 'write', note('p/near', 'near', 'near', { directory: `${project}-two`.replace(/project-two$/, 'other') }));
-  assert.equal(call('B', 'read', { name: 'p/side' }), `No item here has all your words. Elsewhere: ${other} 1. Pass directory=${other} to search there.`);
+  assert.equal(call('B', 'read', { name: 'p/side' }), `0 items here have all your words; ${other} has 1. Pass directory=${other} to search there.`);
 });
 
 test('writing a name that a folder above already uses updates that item instead of hiding it', (t) => {

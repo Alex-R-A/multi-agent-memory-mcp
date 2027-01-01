@@ -31,6 +31,9 @@ const NEARBY = '(i.dir IN (SELECT value FROM json_each(:up)) OR (i.dir > :from A
 export const PLACE = `${NEARBY}
   AND (i.owner IS NULL OR i.owner IN (:own, :session))`;
 export const VISIBLE = `i.state != 'removed' AND ${PLACE}`;
+const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+export const LIVE = `(i.until IS NULL OR i.until > ${NOW})`;
+export const EXPIRED = `(i.until IS NOT NULL AND i.until <= ${NOW})`;
 
 // The same rule for lists. It starts from the folder indexes, so other projects' items are never touched.
 const listed = (state) => `i.id IN (
@@ -39,6 +42,7 @@ const listed = (state) => `i.id IN (
     UNION ALL SELECT id FROM items WHERE state ${state} AND global = 1
   ) AND (i.owner IS NULL OR i.owner IN (:own, :session))`;
 export const LISTED = listed("!= 'removed'");
+export const LISTED_LIVE = `${LISTED} AND ${LIVE}`;
 export const REMOVED = listed("= 'removed'");
 
 export function scope(dir, who) {
@@ -135,22 +139,22 @@ const isText = (bytes) => !bytes.includes(0) && isUtf8(bytes);
 const term = (word) => `"${word}"${word.length > 3 ? '*' : ''}`;
 
 export const countVisible = (store, place, kind = null) =>
-  store.get(`SELECT count(*) AS n FROM items i WHERE ${LISTED} AND (:kind IS NULL OR i.kind = :kind)`, { ...place.bind, kind }).n;
+  store.get(`SELECT count(*) AS n FROM items i WHERE ${LISTED_LIVE} AND (:kind IS NULL OR i.kind = :kind)`, { ...place.bind, kind }).n;
 
 export function documentFrequency(store, place, word) {
   return store.get(`SELECT count(*) AS n FROM search JOIN items i ON i.id = search.rowid
-    WHERE search MATCH :match AND ${VISIBLE}`, { ...place.bind, match: term(word) }).n;
+    WHERE search MATCH :match AND ${VISIBLE} AND ${LIVE}`, { ...place.bind, match: term(word) }).n;
 }
 
 // SQLite's bm25 decides the order. `strength` is the share of the query's meaning an item covers, where a rare word
 // counts more and a word in the name, summary or tags counts double. It only decides what is close enough to show.
-export function search(store, place, query, { kind = null, phrase = false } = {}) {
+export function search(store, place, query, { kind = null, phrase = false, expired = false } = {}) {
   const wanted = words(query);
   if (!wanted.length && !phrase) return [];
   const matchText = phrase ? `"${String(query).trim().replaceAll('"', '""')}"` : wanted.map(term).join(' OR ');
   const rows = store.all(`SELECT i.id, i.name, i.dir, i.state, i.updated_at, bm25(search, 8, 6, 5, 1) AS rank
     FROM search JOIN items i ON i.id = search.rowid
-    WHERE search MATCH :match AND ${VISIBLE} AND (:kind IS NULL OR i.kind = :kind)`,
+    WHERE search MATCH :match AND ${VISIBLE} AND ${expired ? EXPIRED : LIVE} AND (:kind IS NULL OR i.kind = :kind)`,
   { ...place.bind, kind, match: matchText });
   if (!rows.length) return [];
   if (phrase) {
@@ -191,7 +195,7 @@ export function elsewhereMatches(store, place, query, { kind = null } = {}) {
   const wanted = words(query);
   if (!wanted.length) return [];
   return store.all(`SELECT i.dir, count(*) AS n FROM search JOIN items i ON i.id = search.rowid
-    WHERE search MATCH :match AND i.state != 'removed' AND i.owner IS NULL AND i.kind != 'secret'
+    WHERE search MATCH :match AND i.state != 'removed' AND ${LIVE} AND i.owner IS NULL AND i.kind != 'secret'
       AND (:kind IS NULL OR i.kind = :kind) AND NOT (${NEARBY})
     GROUP BY i.dir ORDER BY n DESC, i.dir`, { up: place.bind.up, from: place.bind.from, to: place.bind.to, kind, match: wanted.map(term).join(' AND ') });
 }
@@ -199,14 +203,14 @@ export function elsewhereMatches(store, place, query, { kind = null } = {}) {
 // The same for a read by an exact name.
 export function elsewhereNamed(store, place, name) {
   return store.all(`SELECT i.dir, count(*) AS n FROM items i
-    WHERE i.name = :name AND i.state != 'removed' AND i.owner IS NULL AND i.kind != 'secret' AND NOT (${NEARBY})
+    WHERE i.name = :name AND i.state != 'removed' AND ${LIVE} AND i.owner IS NULL AND i.kind != 'secret' AND NOT (${NEARBY})
     GROUP BY i.dir ORDER BY n DESC, i.dir`, { up: place.bind.up, from: place.bind.from, to: place.bind.to, name });
 }
 
 export const byId = (store, id) => store.get('SELECT * FROM items WHERE id = ?', id);
 
 export function goals(store, place) {
-  return store.all(`SELECT i.* FROM items i WHERE i.kind = 'goal' AND ${LISTED}`, place.bind)
+  return store.all(`SELECT i.* FROM items i WHERE i.kind = 'goal' AND ${LISTED_LIVE}`, place.bind)
     .sort((a, b) => distance(a, place) - distance(b, place) || a.position - b.position || a.id - b.id);
 }
 
@@ -237,17 +241,20 @@ export function placeGoal(store, place, { before, after }, skip = null) {
 const indexed = (item) => [item.name, item.about, JSON.parse(item.tags).join(' ')].join('\0') + (item.state === 'removed');
 
 // Saves a new version. `body` is a string, a Buffer, or undefined to keep the current one.
-export function save(store, item, body, { why: reason = null, author, call = null, at = new Date().toISOString() }) {
+export function save(store, item, body, options) {
+  const { why: reason = null, author, call = null, at = new Date().toISOString() } = options;
   const why = reason && oneLine(reason);
   const before = item.id === undefined ? null : byId(store, item.id);
+  const previous = before ? version(store, before) : null;
+  const quote = Object.hasOwn(options, 'quote') && options.quote !== undefined ? options.quote : previous?.quote ?? null;
   // A small change is no proof that its author knows what others changed before it.
   const informed = !before || seenVersion(store, author, before) === before.version;
-  const next = { state: 'open', owner: null, global: 0, tags: '[]', position: null, source: null, ...item,
+  const next = { state: 'open', owner: null, global: 0, tags: '[]', position: null, source: null, until: null, for_roles: null, ...item,
     about: oneLine(item.about), version: (before?.version ?? 0) + 1, updated_at: at, author };
   let stored;
   let text = null;
   if (body === undefined) {
-    stored = version(store, before);
+    stored = previous;
     if (next.kind === 'secret') refuseExposed(unsealed(store, stored), [next.name, next.about, next.tags, why].join(' '));
   } else {
     const plain = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
@@ -261,20 +268,20 @@ export function save(store, item, body, { why: reason = null, author, call = nul
     stored = { format: next.kind === 'secret' ? 'sealed' : text === null ? 'binary' : 'text',
       body: Number(store.run('INSERT INTO bodies (data) VALUES (?)', data).lastInsertRowid) };
   }
-  const fields = [next.dir, next.name, next.owner, next.global, next.kind, next.state, next.about, next.tags,
+  const fields = [next.dir, next.name, next.owner, next.global, next.kind, next.state, next.about, next.tags, next.until, next.for_roles,
     next.version, next.size, next.position, next.source, next.updated_at, next.author];
   if (before) {
-    store.run(`UPDATE items SET dir = ?, name = ?, owner = ?, global = ?, kind = ?, state = ?, about = ?, tags = ?,
+    store.run(`UPDATE items SET dir = ?, name = ?, owner = ?, global = ?, kind = ?, state = ?, about = ?, tags = ?, until = ?, for_roles = ?,
       version = ?, size = ?, position = ?, source = ?, updated_at = ?, author = ? WHERE id = ?`, ...fields, next.id);
   } else {
     next.created_at = item.created_at ?? at;
-    next.id = Number(store.run(`INSERT INTO items (dir, name, owner, global, kind, state, about, tags, version, size,
-      position, source, updated_at, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    next.id = Number(store.run(`INSERT INTO items (dir, name, owner, global, kind, state, about, tags, until, for_roles, version, size,
+      position, source, updated_at, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ...fields, next.created_at).lastInsertRowid);
   }
-  store.run(`INSERT INTO versions (item, version, body, format, about, state, owner, why, author, at, call)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, next.id, next.version, stored.body, stored.format, next.about, next.state,
-  next.owner, why, author, at, call);
+  store.run(`INSERT INTO versions (item, version, body, format, about, state, owner, why, author, at, call, quote)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, next.id, next.version, stored.body, stored.format, next.about, next.state,
+  next.owner, why, author, at, call, quote);
   if (informed) markSeen(store, author, [next]);
   if (!before || body !== undefined || indexed(before) !== indexed(next)) index(store, next, stored, text);
   if (next.kind === 'secret' && before && before.kind !== 'secret') {
