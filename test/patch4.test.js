@@ -174,9 +174,9 @@ test('start brief returns only version, folder and counts under 400 chars, and N
   }
   const brief = call('B', 'start', { brief: true });
   assert.ok(brief.length < 400, `${brief.length} characters`);
-  assert.match(brief, /^Memoria 0\.7\.0, /);
+  assert.match(brief, /^Memoria 0\.7\.1, /);
   assert.ok(brief.includes(`Folder: ${project}`));
-  assert.match(brief, /\nRules: 2, items: 8, NOW: 6$/);
+  assert.match(brief, /\nRules: 2, items: 8, NOW: 6\nShort form, counts only\. Call start without brief for the rules, goals and matching items\.$/);
   assert.doesNotMatch(brief, /Rule body|Status body|RULES/);
   const full = call('B', 'start');
   const nowSection = /\nNOW\n([\s\S]*?)(?:\n\n|$)/.exec(full)?.[1] ?? '';
@@ -185,4 +185,25 @@ test('start brief returns only version, folder and counts under 400 chars, and N
   assert.match(nowLines[0], /^- now\/1 \[note\] until 2030-01-01T00:00:00\.000Z: Status 1$/);
   assert.match(nowLines[4], /^- now\/5 \[note\] until 2030-01-05T00:00:00\.000Z: Status 5$/);
   assert.ok(!nowSection.includes('now/6'));
+});
+
+test('find says how many all-word items hold every word across name, summary and tags, and names up to three', (t) => {
+  const { call } = memory(t);
+  // All three words only in the text: counted as an all-word item, not as a summary one.
+  call('A', 'write', note('long/body', 'Unrelated summary', `${'filler text '.repeat(40)} quokka zephyr marmot`));
+  // The words spread over name, summary and tags: counts, because the three fields are taken together.
+  call('A', 'write', note('quokka/spread', 'zephyr notes', 'body', { tags: ['marmot'] }));
+  // One word only in the body: an all-word item, but not in the fields.
+  call('A', 'write', note('quokka/half', 'zephyr here', 'marmot in the body only'));
+  const one = call('B', 'find', { query: 'quokka zephyr marmot' });
+  assert.match(one, /\n3 items have all 3 words; in 1 of them all 3 are in the name, summary and tags taken together: quokka\/spread\.\n/);
+  assert.doesNotMatch(one, /listed among the first/);
+  for (let k = 0; k < 4; k++) call('A', 'write', note(`quokka/full-${k}`, 'quokka zephyr marmot', 'body'));
+  const five = call('B', 'find', { query: 'quokka zephyr marmot' });
+  assert.match(five, /in 5 of them all 3 are in the name, summary and tags taken together: [^\n]+ and 2 more\.\n/);
+  const none = memory(t);
+  none.call('A', 'write', note('only/body', 'Unrelated', 'quokka zephyr'));
+  none.call('A', 'write', note('only/body-two', 'Unrelated too', 'quokka zephyr again'));
+  none.call('A', 'write', note('only/body-three', 'Still unrelated', 'quokka and zephyr'));
+  assert.match(none.call('B', 'find', { query: 'quokka zephyr' }), /3 items have all 2 words; in 0 of them all 2 are in the name, summary and tags taken together\.\n/);
 });

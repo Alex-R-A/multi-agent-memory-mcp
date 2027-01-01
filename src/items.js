@@ -164,7 +164,7 @@ export function search(store, place, query, { kind = null, phrase = false, expir
       .sort((a, b) => order(a) - order(b) || b.updated_at.localeCompare(a.updated_at));
   }
   const total = countVisible(store, place, kind);
-  const hits = new Map(rows.map((row) => [row.id, { ...row, weight: 0, matched: [] }]));
+  const hits = new Map(rows.map((row) => [row.id, { ...row, weight: 0, matched: [], inFields: [] }]));
   const weights = {};
   let all = 0;
   for (const word of wanted) {
@@ -177,7 +177,10 @@ export function search(store, place, query, { kind = null, phrase = false, expir
       hit.weight += weight;
       hit.matched.push(word);
     }
-    for (const hit of known(`{name about tags} : ${term(word)}`)) hit.weight += weight;
+    for (const hit of known(`{name about tags} : ${term(word)}`)) {
+      hit.weight += weight;
+      hit.inFields.push(word);
+    }
   }
   const order = (hit) => hit.rank * (hit.state === 'done' ? 0.7 : 1);
   return [...hits.values()]

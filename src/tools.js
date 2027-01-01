@@ -272,7 +272,7 @@ function start(store, args, { place, who, dir, opened, maxLength = START_LIMIT }
   const nowAll = store.all(`SELECT i.* FROM items i WHERE ${LISTED_LIVE} AND i.until IS NOT NULL AND i.state != 'done'
     ORDER BY i.until ASC, i.id`, place.bind);
   if (args.brief) {
-    const countsLine = `Rules: ${rules.length}, items: ${totals.items}, NOW: ${nowAll.length}`;
+    const countsLine = `Rules: ${rules.length}, items: ${totals.items}, NOW: ${nowAll.length}\nShort form, counts only. Call start without brief for the rules, goals and matching items.`;
     let folder = dir;
     let reply = `Memoria ${VERSION}, ${COMMIT}\nFolder: ${folder}\n${countsLine}`;
     if (reply.length >= 400) {
@@ -591,7 +591,11 @@ function find(store, args, { place, dir }) {
   if (page === 1) {
     if (phrase) out.push(`Searching for "${query}" as a phrase.`);
     else if (wanted.length === 1) out.push(`These are all the items containing "${wanted[0]}" ${wanted[0].length > 3 ? 'or a longer form of it' : 'as a word of its own'}. Other spellings need another search.`);
-    else if (every) out.push(`${count(every, 'item')} ${every === 1 ? 'has' : 'have'} all ${wanted.length} words, listed among the first.`);
+    else if (every) {
+      const inFields = hits.filter((hit) => hit.matched.length === wanted.length && hit.inFields.length === wanted.length);
+      const named = inFields.length ? `: ${inFields.slice(0, 3).map((hit) => hit.name).join(', ')}${inFields.length > 3 ? ` and ${inFields.length - 3} more` : ''}` : '';
+      out.push(`${count(every, 'item')} ${every === 1 ? 'has' : 'have'} all ${wanted.length} words; in ${inFields.length} of them all ${wanted.length} are in the name, summary and tags taken together${named}.`);
+    }
     else if (!elsewhere) out.push(`No item has all your words. Items with each word or a longer form: ${wanted.map((word) => `${word} ${hits.filter((hit) => hit.matched.includes(word)).length}`).join(', ')}.`);
     if (elsewhere) out.push(elsewhere);
   }
